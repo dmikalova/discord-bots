@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dmikalova/project-standards/main/schema/mklv.config.schema.json",
+  "name": "discord-bots",
+  "entrypoint": "cmd/discord-bots/main.go",
+  "kind": "cloudrun",
+  "ignore": {
+    "git": ["/bin/", "/build/", "coverage.*", "/discord-bots"]
+  },
+  "tools": {
+    "trackers": { "skip": true }
+  }
+}

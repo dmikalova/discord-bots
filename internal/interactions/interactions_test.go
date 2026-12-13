@@ -1,0 +1,192 @@
+package interactions
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/dmikalova/keyforge-data/card"
+
+	"github.com/dmikalova/discord-bots/internal/cards"
+	"github.com/dmikalova/discord-bots/internal/store"
+)
+
+type fakeCards struct{ s *cards.Snapshot }
+
+func (f fakeCards) Current() *cards.Snapshot { return f.s }
+func (fakeCards) Languages() []string        { return []string{"en", "de"} }
+func (fakeCards) Localized(context.Context, string) *card.Localized {
+	return nil
+}
+
+type fakeSettings struct{ m map[string]store.Settings }
+
+func (f *fakeSettings) Get(_ context.Context, id string) (store.Settings, error) {
+	if s, ok := f.m[id]; ok {
+		return s, nil
+	}
+
+	return store.Default, nil
+}
+
+func (f *fakeSettings) Put(_ context.Context, id string, v store.Settings) error {
+	f.m[id] = v
+	return nil
+}
+
+func setup(t *testing.T) (*Handler, ed25519.PrivateKey, *fakeSettings) {
+	t.Helper()
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap := cards.NewSnapshot(&card.Dataset{Cards: []card.Card{
+		{ID: "anger-brobnar", Title: "Anger", Folded: "anger", Type: "action"},
+	}})
+	settings := &fakeSettings{m: map[string]store.Settings{}}
+
+	return &Handler{
+		PublicKey: pub,
+		Cards:     fakeCards{snap},
+		Settings:  settings,
+		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}, priv, settings
+}
+
+func post(
+	t *testing.T,
+	h http.Handler,
+	priv ed25519.PrivateKey,
+	body string,
+) *discordgo.InteractionResponse {
+	t.Helper()
+
+	ts := "1700000000"
+	sig := ed25519.Sign(priv, []byte(ts+body))
+
+	req := httptest.NewRequest(http.MethodPost, "/interactions", strings.NewReader(body))
+	req.Header.Set("X-Signature-Ed25519", hex.EncodeToString(sig))
+	req.Header.Set("X-Signature-Timestamp", ts)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+
+	var resp discordgo.InteractionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+
+	return &resp
+}
+
+func TestBadSignature(t *testing.T) {
+	h, _, _ := setup(t)
+
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"type":1}`))
+	req.Header.Set("X-Signature-Ed25519", strings.Repeat("00", 64))
+	req.Header.Set("X-Signature-Timestamp", "1")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d, want 401", rec.Code)
+	}
+}
+
+func TestPing(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	if resp := post(t, h, priv, `{"type":1}`); resp.Type != discordgo.InteractionResponsePong {
+		t.Fatalf("type %d", resp.Type)
+	}
+}
+
+func TestCard(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	body := `{"type":2,"guild_id":"g","data":{"name":"card","options":[{"name":"name","type":3,"value":"anger"}]}}`
+
+	resp := post(t, h, priv, body)
+	if len(resp.Data.Embeds) != 1 || resp.Data.Embeds[0].Title != "Anger" {
+		t.Fatalf("resp = %+v", resp.Data)
+	}
+}
+
+func TestCardNotFound(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	body := `{"type":2,"guild_id":"g","data":{"name":"card","options":[{"name":"name","type":3,"value":"zzzz"}]}}`
+
+	resp := post(t, h, priv, body)
+	if resp.Data.Flags != discordgo.MessageFlagsEphemeral ||
+		!strings.Contains(resp.Data.Content, "zzzz") {
+		t.Fatalf("resp = %+v", resp.Data)
+	}
+}
+
+func TestAutocomplete(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	body := `{"type":4,"data":{"name":"card","options":[{"name":"name","type":3,"value":"ang","focused":true}]}}`
+
+	resp := post(t, h, priv, body)
+	if len(resp.Data.Choices) != 1 || resp.Data.Choices[0].Name != "Anger" {
+		t.Fatalf("choices = %+v", resp.Data.Choices)
+	}
+
+	body = `{"type":4,"data":{"name":"settings","options":[{"name":"language","type":3,"value":"deu","focused":true}]}}`
+
+	resp = post(t, h, priv, body)
+	if len(resp.Data.Choices) != 1 || resp.Data.Choices[0].Value != "de" {
+		t.Fatalf("choices = %+v", resp.Data.Choices)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	h, priv, settings := setup(t)
+
+	body := `{"type":2,"guild_id":"g","data":{"name":"settings","options":[` +
+		`{"name":"brackets","type":5,"value":false},{"name":"language","type":3,"value":"de"}]}}`
+
+	resp := post(t, h, priv, body)
+	if !strings.Contains(resp.Data.Content, "off") ||
+		!strings.Contains(resp.Data.Content, "Deutsch") {
+		t.Fatalf("content = %q", resp.Data.Content)
+	}
+
+	if got := settings.m["g"]; got.Brackets || got.Language != "de" {
+		t.Fatalf("saved = %+v", got)
+	}
+
+	body = `{"type":2,"guild_id":"g","data":{"name":"settings","options":[{"name":"language","type":3,"value":"xx"}]}}`
+	if resp := post(t, h, priv, body); !strings.Contains(resp.Data.Content, "xx") {
+		t.Fatalf("content = %q", resp.Data.Content)
+	}
+}
+
+func TestParsePublicKey(t *testing.T) {
+	if _, err := ParsePublicKey(strings.Repeat("ab", 32)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"", "zz", strings.Repeat("ab", 31)} {
+		if _, err := ParsePublicKey(bad); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
