@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/dmikalova/discord-bots/internal/cards"
+	"github.com/dmikalova/discord-bots/internal/decks"
 	"github.com/dmikalova/discord-bots/internal/interactions"
 )
 
@@ -18,9 +20,13 @@ const Intents = discordgo.IntentsGuilds |
 	discordgo.IntentsGuildMessages |
 	discordgo.IntentsMessageContent
 
-// Bot answers [card name] in messages.
+// deckTimeout bounds the deck searches of one message.
+const deckTimeout = 5 * time.Second
+
+// Bot answers [card name] and d[deck name] in messages.
 type Bot struct {
 	Cards    interactions.Cards
+	Decks    interactions.Decks
 	Settings interactions.Settings
 	Log      *slog.Logger
 }
@@ -65,15 +71,16 @@ func (b *Bot) onMessage(ctx context.Context, s *discordgo.Session, m *discordgo.
 	}
 }
 
-// Answer replies to a message with the cards that it names in brackets. It
-// ignores bots, direct messages and servers that turned brackets off.
+// Answer replies to a message with the cards and decks that it names in
+// brackets. It ignores bots, direct messages and servers that turned
+// brackets off.
 func (b *Bot) Answer(ctx context.Context, s Sender, m *discordgo.Message) error {
 	if m.Author == nil || m.Author.Bot || m.GuildID == "" {
 		return nil
 	}
 
-	names := Names(m.Content)
-	if len(names) == 0 {
+	lookups := Parse(m.Content)
+	if len(lookups.Cards) == 0 && len(lookups.Decks) == 0 {
 		return nil
 	}
 
@@ -91,11 +98,14 @@ func (b *Bot) Answer(ctx context.Context, s Sender, m *discordgo.Message) error 
 
 	var embeds []*discordgo.MessageEmbed
 
-	for _, name := range names {
+	for _, name := range lookups.Cards {
 		if c, ok := snap.Match(name); ok {
 			embeds = append(embeds, cards.Embed(snap, c, loc))
 		}
 	}
+
+	embeds = append(embeds, b.deckEmbeds(ctx, snap, lookups.Decks)...)
+	embeds = embeds[:min(len(embeds), MaxCards)]
 
 	if len(embeds) == 0 {
 		return nil
@@ -111,4 +121,35 @@ func (b *Bot) Answer(ctx context.Context, s Sender, m *discordgo.Message) error 
 	}
 
 	return nil
+}
+
+// deckEmbeds finds the first deck of each name. A failed search skips the
+// deck: a wrong reply is worse than no reply in a chat.
+func (b *Bot) deckEmbeds(
+	ctx context.Context,
+	snap *cards.Snapshot,
+	names []string,
+) []*discordgo.MessageEmbed {
+	if b.Decks == nil || len(names) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, deckTimeout)
+	defer cancel()
+
+	var out []*discordgo.MessageEmbed
+
+	for _, name := range names {
+		r, err := b.Decks.Search(ctx, decks.NameQuery(name), 1)
+		if err != nil {
+			b.Log.Warn("search a deck", "error", err)
+			continue
+		}
+
+		if len(r.Decks) > 0 {
+			out = append(out, decks.Embed(r.Decks[0], snap.HouseName))
+		}
+	}
+
+	return out
 }

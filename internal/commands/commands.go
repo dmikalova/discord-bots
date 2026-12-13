@@ -13,10 +13,12 @@ import (
 // The command and option names. Discord sends them back in each interaction.
 const (
 	Card     = "card"
+	Deck     = "deck"
 	Help     = "help"
 	Settings = "settings"
 
 	OptName     = "name"
+	OptQuery    = "query"
 	OptLanguage = "language"
 	OptBrackets = "brackets"
 )
@@ -51,6 +53,20 @@ func KeyForge() []*discordgo.ApplicationCommand {
 			},
 		},
 		{
+			Name:        Deck,
+			Description: "Search the KeyForge decks of decks.keyforge.cards",
+			Contexts:    &guildOnly,
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:         discordgo.ApplicationCommandOptionString,
+					Name:         OptQuery,
+					Description:  "A deck query, such as house:mars set:mm",
+					Required:     true,
+					Autocomplete: true,
+				},
+			},
+		},
+		{
 			Name:        Help,
 			Description: "Show what the bot can do",
 			Contexts:    &guildOnly,
@@ -64,7 +80,7 @@ func KeyForge() []*discordgo.ApplicationCommand {
 				{
 					Type:        discordgo.ApplicationCommandOptionBoolean,
 					Name:        OptBrackets,
-					Description: "Answer [card name] in messages",
+					Description: "Answer [card name] and d[deck name] in messages",
 				},
 				{
 					Type:         discordgo.ApplicationCommandOptionString,

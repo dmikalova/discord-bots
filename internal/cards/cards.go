@@ -76,6 +76,15 @@ func NewSnapshot(ds *card.Dataset) *Snapshot {
 	return s
 }
 
+// HouseName returns the name of a house slug, or the slug.
+func (s *Snapshot) HouseName(slug string) string {
+	if h := s.Houses[slug]; h != "" {
+		return h
+	}
+
+	return slug
+}
+
 // Find returns the card that name means: an exact title or alias first,
 // then the shortest title that starts with the name, then the shortest
 // title that contains it.

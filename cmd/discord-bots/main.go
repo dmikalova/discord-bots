@@ -26,6 +26,7 @@ import (
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/config"
+	"github.com/dmikalova/discord-bots/internal/decks"
 	"github.com/dmikalova/discord-bots/internal/interactions"
 	"github.com/dmikalova/discord-bots/internal/server"
 	"github.com/dmikalova/discord-bots/internal/store"
@@ -81,7 +82,7 @@ func run() error {
 	go loader.Run(ctx)
 
 	enabled, unknown := bots.Enabled(
-		bots.All(bots.Deps{Cards: loader, Settings: db, Log: log}),
+		bots.All(bots.Deps{Cards: loader, Decks: decks.NewClient(), Settings: db, Log: log}),
 		cfg.Tokens,
 	)
 	for _, name := range unknown {

@@ -17,9 +17,10 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 | `internal/config`       | Reading `/secrets/config.json` and validating it        |
 | `internal/bots`         | The list of bots and what each one serves               |
 | `internal/cards`        | The card dataset, the name search and the card embeds   |
+| `internal/decks`        | The decks API client, deck embeds and query suggestions |
 | `internal/commands`     | The slash command definitions and their registration    |
 | `internal/interactions` | The interactions endpoint: signature check and commands |
-| `internal/gateway`      | The Gateway connection and the `[card name]` answers    |
+| `internal/gateway`      | The Gateway connection and the bracket answers          |
 | `internal/store`        | The settings of each Discord server in Postgres         |
 | `internal/server`       | The routes, the health check and the rate limit         |
 | `db/schema.hcl`         | The Atlas schema that CI applies to Supabase            |
@@ -29,7 +30,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 - **One image, two workloads.** The Cloud Run service at bots.keyforge.cards
   has no MODE. It answers the slash commands. The Cloud Run instance
   `discord-bots-gateway` has `MODE=gateway`. It holds the Gateway websocket
-  and answers `[card name]`. The infrastructure is in
+  and answers `[card name]` and `d[deck name]`. The infrastructure is in
   `infrastructure/gcp/apps/discord-bots` (ADR 0014 there).
 - **One process, many bots.** `internal/bots` lists the bots. Each bot is
   one Discord application with one bot user. The service and the Gateway
@@ -66,3 +67,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 - **Brackets match from the start of a title.** `[name]` in chat matches an
   exact title or alias, or the start of a title. It never matches the middle
   of a title, because many brackets in chat are not card names.
+- **Decks come from the decks API.** `/deck` and `d[deck name]` call
+  `/api/search` on decks.keyforge.cards. `/deck` waits at most 2.3 s, then
+  sends the search link. `d[]` is at most 3 searches in one message, so chat
+  cannot flood the decks site.

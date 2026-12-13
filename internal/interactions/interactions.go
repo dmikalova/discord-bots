@@ -13,13 +13,16 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/dmikalova/keyforge-data/card"
 
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/commands"
+	"github.com/dmikalova/discord-bots/internal/decks"
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
@@ -29,11 +32,27 @@ const maxBody = 1 << 20
 // maxChoices is the most autocomplete choices that Discord shows.
 const maxChoices = 25
 
+// Discord waits 3 seconds for an answer. These budgets leave time to send
+// the answer.
+const (
+	deckBudget     = 2300 * time.Millisecond
+	completeBudget = 2 * time.Second
+)
+
+// maxDecks is the most decks that /deck shows.
+const maxDecks = 3
+
 // Cards is the part of the card loader that the handler uses.
 type Cards interface {
 	Current() *cards.Snapshot
 	Languages() []string
 	Localized(ctx context.Context, code string) *card.Localized
+}
+
+// Decks is the part of the decks client that the bot uses.
+type Decks interface {
+	Search(ctx context.Context, q string, limit int) (*decks.Result, error)
+	Fields(ctx context.Context) ([]decks.Field, error)
 }
 
 // Settings is the part of the store that the handler uses.
@@ -56,6 +75,7 @@ func ParsePublicKey(s string) (ed25519.PublicKey, error) {
 type Handler struct {
 	PublicKey ed25519.PublicKey
 	Cards     Cards
+	Decks     Decks
 	Settings  Settings
 	Log       *slog.Logger
 }
@@ -100,13 +120,15 @@ func (h *Handler) answer(
 	case discordgo.InteractionPing:
 		return &discordgo.InteractionResponse{Type: discordgo.InteractionResponsePong}
 	case discordgo.InteractionApplicationCommandAutocomplete:
-		return h.autocomplete(in.ApplicationCommandData())
+		return h.autocomplete(ctx, in.ApplicationCommandData())
 	case discordgo.InteractionApplicationCommand:
 		data := in.ApplicationCommandData()
 
 		switch data.Name {
 		case commands.Card:
 			return h.card(ctx, in.GuildID, data)
+		case commands.Deck:
+			return h.deck(ctx, data)
 		case commands.Help:
 			return private(HelpText)
 		case commands.Settings:
@@ -118,6 +140,7 @@ func (h *Handler) answer(
 }
 
 func (h *Handler) autocomplete(
+	ctx context.Context,
 	data discordgo.ApplicationCommandInteractionData,
 ) *discordgo.InteractionResponse {
 	var choices []*discordgo.ApplicationCommandOptionChoice
@@ -135,6 +158,13 @@ func (h *Handler) autocomplete(
 				choices = append(
 					choices,
 					&discordgo.ApplicationCommandOptionChoice{Name: c.Title, Value: c.Title},
+				)
+			}
+		case commands.OptQuery:
+			for _, c := range h.deckChoices(ctx, typed) {
+				choices = append(
+					choices,
+					&discordgo.ApplicationCommandOptionChoice{Name: c.Name, Value: c.Value},
 				)
 			}
 		case commands.OptLanguage:
@@ -195,6 +225,85 @@ func (h *Handler) card(
 	}
 }
 
+// deckChoices suggests the fields and values of the deck query language.
+// Without the fields it offers only the query as typed.
+func (h *Handler) deckChoices(ctx context.Context, typed string) []decks.Choice {
+	ctx, cancel := context.WithTimeout(ctx, completeBudget)
+	defer cancel()
+
+	fields, err := h.Decks.Fields(ctx)
+	if err != nil {
+		h.Log.Warn("read the deck fields", "error", err)
+	}
+
+	return decks.Suggest(fields, typed)
+}
+
+func (h *Handler) deck(
+	ctx context.Context,
+	data discordgo.ApplicationCommandInteractionData,
+) *discordgo.InteractionResponse {
+	q := strings.TrimSpace(options(data)[commands.OptQuery])
+	if q == "" {
+		return private("Give a deck query, such as `house:mars`.")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, deckBudget)
+	defer cancel()
+
+	r, err := h.Decks.Search(ctx, q, maxDecks)
+
+	var bad *decks.ErrQuery
+
+	switch {
+	case errors.As(err, &bad):
+		return private(fmt.Sprintf("The deck query is not valid: %s", bad.Message))
+	case err != nil:
+		h.Log.Warn("search the decks", "error", err)
+
+		return private("The deck search did not answer in time. See the results at " +
+			decks.SearchURL(q))
+	case r.Total == 0:
+		return private(fmt.Sprintf("No deck matches `%s`.", q))
+	}
+
+	houseName := func(slug string) string { return slug }
+	if snap := h.Cards.Current(); snap != nil {
+		houseName = snap.HouseName
+	}
+
+	embeds := make([]*discordgo.MessageEmbed, 0, len(r.Decks))
+	for _, d := range r.Decks {
+		embeds = append(embeds, decks.Embed(d, houseName))
+	}
+
+	noun := "decks match"
+	if r.Total == 1 {
+		noun = "deck matches"
+	}
+
+	return &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Content: fmt.Sprintf("%s %s `%s` · <%s>",
+				humanize(r.Total), noun, q, decks.SearchURL(q)),
+			Embeds:          embeds,
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
+		},
+	}
+}
+
+// humanize writes n with thousands separators.
+func humanize(n int) string {
+	s := strconv.Itoa(n)
+
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+
+	return s
+}
+
 func (h *Handler) settings(
 	ctx context.Context,
 	guildID string,
@@ -242,7 +351,7 @@ func (h *Handler) settings(
 
 	return private(
 		fmt.Sprintf(
-			"[card name] in messages: %s\nCard language: %s",
+			"[card name] and d[deck name] in messages: %s\nCard language: %s",
 			state,
 			LanguageName(s.Language),
 		),
@@ -264,13 +373,19 @@ func options(data discordgo.ApplicationCommandInteractionData) map[string]string
 
 // HelpText is the answer to /help. Name every command in it: a test checks
 // this.
-const HelpText = "**KF Cards** shows KeyForge cards from keyforge.cards.\n\n" +
+const HelpText = "**KF Cards** shows KeyForge cards and decks from " +
+	"keyforge.cards.\n\n" +
 	"- `/card <name>` shows a card. Pick a `language` to see the card in " +
 	"another language.\n" +
 	"- `[card name]` in a message shows that card. Put up to 10 names in " +
 	"one message. The name can be the start of a card title.\n" +
+	"- `/deck <query>` searches decks.keyforge.cards and shows the first 3 " +
+	"decks. Type the query to get the field names, such as `house:` or " +
+	"`card:`.\n" +
+	"- `d[deck name]` in a message shows that deck. Put up to 3 decks in " +
+	"one message.\n" +
 	"- `/settings` lets members who can manage the server turn `[card name]` " +
-	"off or set the card language of the server.\n" +
+	"and `d[deck name]` off or set the card language of the server.\n" +
 	"- `/help` shows this message.\n\n" +
 	"More KeyForge tools: https://keyforge.cards"
 

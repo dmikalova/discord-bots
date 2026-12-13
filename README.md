@@ -6,6 +6,9 @@ instance serve every bot.
 - **keyforge:** `/card <name>` and `[card name]` in a message show the card
   image and link to its page on gallery.keyforge.cards. Server admins use
   `/settings` to turn the brackets off or to set the card language.
+  `/deck <query>` and `d[deck name]` in a message show decks from
+  decks.keyforge.cards. The `/deck` autocomplete suggests the fields of the
+  deck query language.
 
 ## Development
 

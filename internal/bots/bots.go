@@ -38,6 +38,7 @@ type Bot struct {
 // Deps are the shared parts that the bots use.
 type Deps struct {
 	Cards    interactions.Cards
+	Decks    interactions.Decks
 	Settings interactions.Settings
 	Log      *slog.Logger
 }
@@ -75,7 +76,12 @@ func Enabled(all []Bot, tokens map[string]string) (enabled []Bot, unknown []stri
 // keyForge is the public bot of keyforge.cards. It is in the same Discord
 // application as the keyforge.cards Discord sign-in.
 func keyForge(d Deps) Bot {
-	gw := &gateway.Bot{Cards: d.Cards, Settings: d.Settings, Log: d.Log.With("bot", "keyforge")}
+	gw := &gateway.Bot{
+		Cards:    d.Cards,
+		Decks:    d.Decks,
+		Settings: d.Settings,
+		Log:      d.Log.With("bot", "keyforge"),
+	}
 
 	return Bot{
 		Name:     "keyforge",
@@ -84,6 +90,7 @@ func keyForge(d Deps) Bot {
 			return &interactions.Handler{
 				PublicKey: key,
 				Cards:     d.Cards,
+				Decks:     d.Decks,
 				Settings:  d.Settings,
 				Log:       d.Log.With("bot", "keyforge"),
 			}

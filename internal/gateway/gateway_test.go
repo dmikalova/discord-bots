@@ -10,6 +10,7 @@ import (
 	"github.com/dmikalova/keyforge-data/card"
 
 	"github.com/dmikalova/discord-bots/internal/cards"
+	"github.com/dmikalova/discord-bots/internal/decks"
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
@@ -18,6 +19,21 @@ type fakeCards struct{ s *cards.Snapshot }
 func (f fakeCards) Current() *cards.Snapshot                        { return f.s }
 func (fakeCards) Languages() []string                               { return []string{"en"} }
 func (fakeCards) Localized(context.Context, string) *card.Localized { return nil }
+
+type fakeDecks struct{}
+
+func (fakeDecks) Search(_ context.Context, q string, _ int) (*decks.Result, error) {
+	if q != decks.NameQuery("Otto") {
+		return &decks.Result{}, nil
+	}
+
+	return &decks.Result{
+		Total: 1,
+		Decks: []decks.Deck{{Name: "Otto", Houses: []string{"mars"}}},
+	}, nil
+}
+
+func (fakeDecks) Fields(context.Context) ([]decks.Field, error) { return nil, nil }
 
 type fakeSettings struct{ s store.Settings }
 
@@ -42,6 +58,7 @@ func bot(brackets bool) *Bot {
 
 	return &Bot{
 		Cards:    fakeCards{snap},
+		Decks:    fakeDecks{},
 		Settings: fakeSettings{store.Settings{Brackets: brackets, Language: "en"}},
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -63,6 +80,9 @@ func TestAnswer(t *testing.T) {
 	}{
 		{"card", true, message("play [Anger]", false), 1},
 		{"unknown card", true, message("play [Zzzz]", false), 0},
+		{"deck", true, message("my d[Otto]", false), 1},
+		{"unknown deck", true, message("my d[Zzzz]", false), 0},
+		{"brackets off deck", false, message("my d[Otto]", false), 0},
 		{"brackets off", false, message("play [Anger]", false), 0},
 		{"from a bot", true, message("play [Anger]", true), 0},
 		{
@@ -82,5 +102,22 @@ func TestAnswer(t *testing.T) {
 		if len(s.sent) != tc.want {
 			t.Errorf("%s: sent %d messages, want %d", tc.name, len(s.sent), tc.want)
 		}
+	}
+}
+
+func TestAnswerCardsAndDeck(t *testing.T) {
+	s := &fakeSender{}
+	if err := bot(
+		true,
+	).Answer(context.Background(), s, message("[Anger] with d[Otto]", false)); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(s.sent) != 1 || len(s.sent[0].Embeds) != 2 {
+		t.Fatalf("sent = %+v", s.sent)
+	}
+
+	if got := s.sent[0].Embeds[1]; got.Title != "Otto" || got.Description != "mars" {
+		t.Fatalf("deck embed = %+v", got)
 	}
 }

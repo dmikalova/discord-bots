@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/commands"
+	"github.com/dmikalova/discord-bots/internal/decks"
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
@@ -26,6 +28,25 @@ func (f fakeCards) Current() *cards.Snapshot { return f.s }
 func (fakeCards) Languages() []string        { return []string{"en", "de"} }
 func (fakeCards) Localized(context.Context, string) *card.Localized {
 	return nil
+}
+
+type fakeDecks struct{}
+
+func (fakeDecks) Search(_ context.Context, q string, _ int) (*decks.Result, error) {
+	switch q {
+	case "house:mars":
+		return &decks.Result{Total: 1234, Decks: []decks.Deck{{Name: "Otto"}}}, nil
+	case "bad:":
+		return nil, &decks.ErrQuery{Message: "unknown field bad"}
+	case "slow":
+		return nil, context.DeadlineExceeded
+	}
+
+	return &decks.Result{}, nil
+}
+
+func (fakeDecks) Fields(context.Context) ([]decks.Field, error) {
+	return []decks.Field{{Name: "house", Desc: "A house"}, {Name: "set", Desc: "A set"}}, nil
 }
 
 type fakeSettings struct{ m map[string]store.Settings }
@@ -59,6 +80,7 @@ func setup(t *testing.T) (*Handler, ed25519.PrivateKey, *fakeSettings) {
 	return &Handler{
 		PublicKey: pub,
 		Cards:     fakeCards{snap},
+		Decks:     fakeDecks{},
 		Settings:  settings,
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, priv, settings
@@ -155,6 +177,52 @@ func TestAutocomplete(t *testing.T) {
 	resp = post(t, h, priv, body)
 	if len(resp.Data.Choices) != 1 || resp.Data.Choices[0].Value != "de" {
 		t.Fatalf("choices = %+v", resp.Data.Choices)
+	}
+}
+
+func TestDeck(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	cases := []struct {
+		query, want string
+		embeds      int
+	}{
+		{"house:mars", "1,234 decks match `house:mars`", 1},
+		{"bad:", "unknown field bad", 0},
+		{"slow", decks.SearchURL("slow"), 0},
+		{"name:zzzz", "No deck matches", 0},
+	}
+
+	for _, tc := range cases {
+		body := `{"type":2,"guild_id":"g","data":{"name":"deck","options":[` +
+			`{"name":"query","type":3,"value":"` + tc.query + `"}]}}`
+
+		resp := post(t, h, priv, body)
+		if !strings.Contains(resp.Data.Content, tc.want) || len(resp.Data.Embeds) != tc.embeds {
+			t.Errorf("%s: resp = %+v", tc.query, resp.Data)
+		}
+	}
+}
+
+func TestDeckAutocomplete(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	body := `{"type":4,"data":{"name":"deck","options":[{"name":"query","type":3,"value":"ho","focused":true}]}}`
+
+	resp := post(t, h, priv, body)
+
+	var values []string
+	for _, c := range resp.Data.Choices {
+		v, ok := c.Value.(string)
+		if !ok {
+			t.Fatalf("value %v is not a string", c.Value)
+		}
+
+		values = append(values, v)
+	}
+
+	if !slices.Contains(values, "house:") || slices.Contains(values, "set:") {
+		t.Fatalf("choices = %q", values)
 	}
 }
 
