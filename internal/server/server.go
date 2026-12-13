@@ -10,9 +10,10 @@ import (
 	"github.com/dmikalova/project-standards/web/ratelimit"
 )
 
-// InteractionsPath is the interactions endpoint of the bot. Set it as the
-// Interactions Endpoint URL in the Developer Portal.
-const InteractionsPath = "/interactions"
+// InteractionsPrefix starts the interactions endpoint of each bot:
+// /interactions/<bot name>. Set it as the Interactions Endpoint URL in the
+// Developer Portal.
+const InteractionsPrefix = "/interactions/"
 
 // robotsTxt is the crawler policy. It is shared by the mklv services, so
 // change it in all of them together.
@@ -27,20 +28,21 @@ var limits = ratelimit.Config{
 	PerSecond: ratelimit.Default.PerSecond,
 	Burst:     ratelimit.Default.Burst,
 	PerHour:   ratelimit.Default.PerHour,
-	Exempt:    slices.Concat(ratelimit.Default.Exempt, []string{InteractionsPath}),
+	Exempt:    slices.Concat(ratelimit.Default.Exempt, []string{InteractionsPrefix}),
 }
 
-// New returns the routes of the service. A nil interactions handler serves
-// only the health check, which is all that the Gateway instance needs.
-func New(interactions http.Handler) http.Handler {
+// New returns the routes of the service. It maps each bot name to the
+// handler of its interactions. With no handlers it serves only the health
+// check, which is all that the Gateway instance needs.
+func New(interactions map[string]http.Handler) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /{$}", health)
 	mux.HandleFunc("GET /health", health)
 	mux.HandleFunc("GET /robots.txt", robots)
 
-	if interactions != nil {
-		mux.Handle("POST "+InteractionsPath, interactions)
+	for name, h := range interactions {
+		mux.Handle("POST "+InteractionsPrefix+name, h)
 	}
 
 	return ratelimit.Wrap(mux, limits)

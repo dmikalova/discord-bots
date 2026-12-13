@@ -15,6 +15,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 | ----------------------- | ------------------------------------------------------- |
 | `cmd/discord-bots`      | The entrypoint: the service, or the Gateway with MODE   |
 | `internal/config`       | Reading `/secrets/config.json` and validating it        |
+| `internal/bots`         | The list of bots and what each one serves               |
 | `internal/cards`        | The card dataset, the name search and the card embeds   |
 | `internal/commands`     | The slash command definitions and their registration    |
 | `internal/interactions` | The interactions endpoint: signature check and commands |
@@ -30,11 +31,23 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   `discord-bots-gateway` has `MODE=gateway`. It holds the Gateway websocket
   and answers `[card name]`. The infrastructure is in
   `infrastructure/gcp/apps/discord-bots` (ADR 0014 there).
-- **One Discord application holds every feature.** Discord gives an
-  application one bot user. Add new features, such as the rulings threads,
-  to this bot. Do not make a second application.
-- **The token is the only Discord secret.** At boot the service reads the
-  application ID and the public key from `GET /applications/@me`.
+- **One process, many bots.** `internal/bots` lists the bots. Each bot is
+  one Discord application with one bot user. The service and the Gateway
+  instance serve every bot that has a token, so a new bot needs no new
+  deployment.
+  - `keyforge`: the public bot for anything KeyForge, including the rulings
+    threads. Its application is also the keyforge.cards Discord sign-in, so
+    rename the bot user, not the application.
+  - `mklv` (planned): the private bot for the mklv.tech internal tools, such
+    as posting site feedback. Do not put its features in the public bot.
+- **Add a bot.** Make the Discord application. Add `<NAME>_BOT_TOKEN` to the
+  app secrets in `infrastructure/gcp/apps/discord-bots`. Add the bot to
+  `bots.All`. Set its Interactions Endpoint URL to
+  `https://bots.keyforge.cards/interactions/<name>`.
+- **The token is the only Discord secret of a bot.** At boot the service
+  reads the application ID and the public key from `GET /applications/@me`.
+- **Postgres tables belong to one bot.** `guild_settings` holds the settings
+  of the `keyforge` bot. Give another bot its own tables.
 - **Only the bracket lookup uses the Gateway.** Discord sends message content
   only through the Gateway. Put every other feature on the interactions
   endpoint or the REST API, so that it works when the Gateway is down.

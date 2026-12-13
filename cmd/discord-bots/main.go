@@ -1,9 +1,9 @@
-// Command discord-bots runs the Discord bots of keyforge.cards.
+// Command discord-bots runs the Discord bots of keyforge.cards and mklv.tech.
 //
 // Without MODE it is the Cloud Run service: it registers the slash commands
 // and answers the interactions that Discord posts to it. With MODE=gateway it
-// is the Cloud Run instance: it stays connected to the Discord Gateway and
-// answers [card name] in messages.
+// is the Cloud Run instance: it holds the Gateway connection of each bot that
+// needs one. internal/bots lists the bots.
 package main
 
 import (
@@ -22,10 +22,10 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/dmikalova/discord-bots/internal/bots"
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/config"
-	"github.com/dmikalova/discord-bots/internal/gateway"
 	"github.com/dmikalova/discord-bots/internal/interactions"
 	"github.com/dmikalova/discord-bots/internal/server"
 	"github.com/dmikalova/discord-bots/internal/store"
@@ -80,73 +80,99 @@ func run() error {
 
 	go loader.Run(ctx)
 
-	if cfg.Mode == config.ModeGateway {
-		return runGateway(ctx, cfg, loader, db, log)
+	enabled, unknown := bots.Enabled(
+		bots.All(bots.Deps{Cards: loader, Settings: db, Log: log}),
+		cfg.Tokens,
+	)
+	for _, name := range unknown {
+		log.Warn("a bot token names no bot", "bot", name)
 	}
 
-	return runService(ctx, cfg, loader, db, log)
+	if cfg.Mode == config.ModeGateway {
+		return runGateway(ctx, cfg, enabled, log)
+	}
+
+	return runService(ctx, cfg, enabled, log)
 }
 
-// runService registers the commands and serves the interactions.
+// runService registers the commands of each bot and serves their
+// interactions.
 func runService(
 	ctx context.Context,
 	cfg config.Config,
-	loader *cards.Loader,
-	db *store.Store,
+	enabled []bots.Bot,
 	log *slog.Logger,
 ) error {
-	rest, err := discordgo.New("Bot " + cfg.Token)
+	handlers := map[string]http.Handler{}
+
+	for _, b := range enabled {
+		if b.Interactions == nil {
+			continue
+		}
+
+		h, err := startBot(b, cfg.Tokens[b.Name], log)
+		if err != nil {
+			return fmt.Errorf("start the %s bot: %w", b.Name, err)
+		}
+
+		handlers[b.Name] = h
+	}
+
+	return serve(ctx, cfg.Port, server.New(handlers), log)
+}
+
+// startBot reads the application of a bot, registers its commands and
+// returns its interactions handler.
+func startBot(b bots.Bot, token string, log *slog.Logger) (http.Handler, error) {
+	rest, err := discordgo.New("Bot " + token)
 	if err != nil {
-		return fmt.Errorf("make the Discord client: %w", err)
+		return nil, fmt.Errorf("make the Discord client: %w", err)
 	}
 
 	rest.Client.Timeout = startupTimeout
 
 	app, err := rest.Application("@me")
 	if err != nil {
-		return fmt.Errorf("read the Discord application: %w", err)
+		return nil, fmt.Errorf("read the Discord application: %w", err)
 	}
 
 	key, err := interactions.ParsePublicKey(app.VerifyKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	changed, err := commands.Register(rest, app.ID, commands.All())
+	changed, err := commands.Register(rest, app.ID, b.Commands)
 	if err != nil {
 		// The old commands keep working. A deploy registers them again.
-		log.Warn("register the commands", "error", err)
+		log.Warn("register the commands", "bot", b.Name, "error", err)
 	} else if changed {
-		log.Info("commands registered")
+		log.Info("commands registered", "bot", b.Name)
 	}
 
-	handler := &interactions.Handler{
-		PublicKey: key,
-		Cards:     loader,
-		Settings:  db,
-		Log:       log,
-	}
-
-	return serve(ctx, cfg.Port, server.New(handler), log)
+	return b.Interactions(key), nil
 }
 
-// runGateway serves the startup probe and answers messages.
+// runGateway serves the startup probe and holds the Gateway connection of
+// each bot that needs one.
 func runGateway(
 	ctx context.Context,
 	cfg config.Config,
-	loader *cards.Loader,
-	db *store.Store,
+	enabled []bots.Bot,
 	log *slog.Logger,
 ) error {
-	// The first workload to stop cancels the other, so Cloud Run restarts
+	// The first workload to stop cancels the others, so Cloud Run restarts
 	// the whole instance.
 	g, gctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error { return serve(gctx, cfg.Port, server.New(nil), log) })
-	g.Go(func() error {
-		bot := &gateway.Bot{Cards: loader, Settings: db, Log: log}
-		return bot.Run(gctx, cfg.Token)
-	})
+
+	for _, b := range enabled {
+		if b.Gateway == nil {
+			continue
+		}
+
+		g.Go(func() error { return b.Gateway(gctx, cfg.Tokens[b.Name]) })
+	}
 
 	return g.Wait()
 }

@@ -1,4 +1,4 @@
-// Package gateway keeps the bot connected to the Discord Gateway and
+// Package gateway keeps the keyforge bot connected to the Discord Gateway and
 // answers [card name] in messages.
 package gateway
 

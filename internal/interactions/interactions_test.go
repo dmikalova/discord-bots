@@ -74,7 +74,7 @@ func post(
 	ts := "1700000000"
 	sig := ed25519.Sign(priv, []byte(ts+body))
 
-	req := httptest.NewRequest(http.MethodPost, "/interactions", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/interactions/keyforge", strings.NewReader(body))
 	req.Header.Set("X-Signature-Ed25519", hex.EncodeToString(sig))
 	req.Header.Set("X-Signature-Timestamp", ts)
 

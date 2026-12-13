@@ -1,8 +1,9 @@
 # discord-bots
 
-The Discord bot of keyforge.cards. One Discord application holds every feature.
+The Discord bots of keyforge.cards and mklv.tech. One service and one Gateway
+instance serve every bot.
 
-- **Cards:** `/card <name>` and `[card name]` in a message show the card
+- **keyforge:** `/card <name>` and `[card name]` in a message show the card
   image and link to its page on gallery.keyforge.cards. Server admins use
   `/settings` to turn the brackets off or to set the card language.
 

@@ -1,5 +1,5 @@
 // Package interactions answers the slash commands that Discord posts to the
-// interactions endpoint of the bot.
+// interactions endpoint of the keyforge bot.
 package interactions
 
 import (
@@ -52,7 +52,7 @@ func ParsePublicKey(s string) (ed25519.PublicKey, error) {
 	return key, nil
 }
 
-// Handler answers the interactions of the bot.
+// Handler answers the interactions of the keyforge bot.
 type Handler struct {
 	PublicKey ed25519.PublicKey
 	Cards     Cards

@@ -33,12 +33,12 @@ func (f *fakeSession) ApplicationCommandBulkOverwrite(
 func TestRegisterOnlyOnChange(t *testing.T) {
 	s := &fakeSession{}
 
-	changed, err := Register(s, "app", All())
+	changed, err := Register(s, "app", KeyForge())
 	if err != nil || !changed || s.writes != 1 {
 		t.Fatalf("first: changed=%v err=%v writes=%d", changed, err, s.writes)
 	}
 
-	changed, err = Register(s, "app", All())
+	changed, err = Register(s, "app", KeyForge())
 	if err != nil || changed || s.writes != 1 {
 		t.Fatalf("second: changed=%v err=%v writes=%d", changed, err, s.writes)
 	}

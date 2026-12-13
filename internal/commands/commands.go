@@ -1,5 +1,5 @@
-// Package commands defines the slash commands of the bot and registers
-// them with Discord.
+// Package commands defines the slash commands of the keyforge bot and
+// registers the commands of any bot with Discord.
 package commands
 
 import (
@@ -24,8 +24,8 @@ const (
 // A server admin can change it in the server's Integrations settings.
 var manageServer = int64(discordgo.PermissionManageGuild)
 
-// All returns the slash commands of the bot.
-func All() []*discordgo.ApplicationCommand {
+// KeyForge returns the slash commands of the keyforge bot.
+func KeyForge() []*discordgo.ApplicationCommand {
 	guildOnly := []discordgo.InteractionContextType{discordgo.InteractionContextGuild}
 
 	return []*discordgo.ApplicationCommand{

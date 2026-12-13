@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -25,22 +26,20 @@ const (
 	ModeGateway = "gateway"
 )
 
-// Config is the resolved runtime configuration. The bot reads its
-// application ID and public key from Discord at boot, so the token is the only
-// Discord value in the secret.
+// Config is the resolved runtime configuration.
 type Config struct {
 	Mode        string
 	Port        string
 	DatabaseURL string
-	// Token is the bot token. It is a credential: never log it.
-	Token string
+	// Tokens maps a bot name to its bot token. A token is a credential: never
+	// log it. Each bot reads its application ID and public key from Discord
+	// with its token.
+	Tokens map[string]string
 }
 
-// secrets mirrors the JSON written by the cloud-run-app module's secrets map.
-type secrets struct {
-	DatabaseURLTransaction string `json:"DATABASE_URL_TRANSACTION"`
-	Token                  string `json:"DISCORD_BOT_TOKEN"`
-}
+// tokenKey matches the secret key of a bot token, such as
+// KEYFORGE_BOT_TOKEN. The lower-case prefix is the bot name.
+var tokenKey = regexp.MustCompile(`^([A-Z][A-Z0-9]*)_BOT_TOKEN$`)
 
 // Load reads the mounted secret and the environment, then validates both.
 func Load(path string) (Config, error) {
@@ -57,7 +56,8 @@ func Load(path string) (Config, error) {
 }
 
 func parse(raw []byte, mode, port string) (Config, error) {
-	var s secrets
+	// The cloud-run-app module writes every secret as a JSON string.
+	var s map[string]string
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return Config{}, errors.New("parse the secrets file: invalid JSON")
 	}
@@ -73,15 +73,28 @@ func parse(raw []byte, mode, port string) (Config, error) {
 	cfg := Config{
 		Mode:        mode,
 		Port:        port,
-		DatabaseURL: strings.TrimSpace(s.DatabaseURLTransaction),
-		Token:       strings.TrimSpace(s.Token),
+		DatabaseURL: strings.TrimSpace(s["DATABASE_URL_TRANSACTION"]),
+		Tokens:      map[string]string{},
+	}
+
+	for k, v := range s {
+		m := tokenKey.FindStringSubmatch(k)
+		if m == nil {
+			continue
+		}
+
+		if v = strings.TrimSpace(v); v == "" {
+			return Config{}, fmt.Errorf("%s is empty", k)
+		}
+
+		cfg.Tokens[strings.ToLower(m[1])] = v
 	}
 
 	switch {
 	case cfg.DatabaseURL == "":
 		return Config{}, errors.New("DATABASE_URL_TRANSACTION is empty")
-	case cfg.Token == "":
-		return Config{}, errors.New("DISCORD_BOT_TOKEN is empty")
+	case len(cfg.Tokens) == 0:
+		return Config{}, errors.New("no <NAME>_BOT_TOKEN secret")
 	}
 
 	return cfg, nil

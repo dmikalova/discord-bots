@@ -1,0 +1,93 @@
+// Package bots lists the Discord applications that this process serves.
+//
+// Each bot is one Discord application with its own token, slash commands,
+// interactions endpoint and, if it needs one, Gateway connection. The
+// service and the Gateway instance serve every bot, so a new bot needs a
+// new entry here and a <NAME>_BOT_TOKEN secret, not a new deployment.
+package bots
+
+import (
+	"context"
+	"crypto/ed25519"
+	"log/slog"
+	"net/http"
+	"slices"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/dmikalova/discord-bots/internal/commands"
+	"github.com/dmikalova/discord-bots/internal/gateway"
+	"github.com/dmikalova/discord-bots/internal/interactions"
+)
+
+// Bot is one Discord application.
+type Bot struct {
+	// Name is the lower-case prefix of its token secret and the last part of
+	// its interactions endpoint: /interactions/<name>.
+	Name string
+	// Commands are its slash commands. The service registers them at boot.
+	Commands []*discordgo.ApplicationCommand
+	// Interactions makes the handler of its interactions endpoint from the
+	// public key of the application. Nil means no endpoint.
+	Interactions func(key ed25519.PublicKey) http.Handler
+	// Gateway holds its Gateway connection until ctx ends. Nil means the bot
+	// needs no Gateway. Only message content needs the Gateway.
+	Gateway func(ctx context.Context, token string) error
+}
+
+// Deps are the shared parts that the bots use.
+type Deps struct {
+	Cards    interactions.Cards
+	Settings interactions.Settings
+	Log      *slog.Logger
+}
+
+// All returns every bot that this process knows. A bot runs only if its
+// token secret exists.
+func All(d Deps) []Bot {
+	return []Bot{keyForge(d)}
+}
+
+// Enabled returns the bots that have a token, and the sorted names of the
+// tokens that match no bot.
+func Enabled(all []Bot, tokens map[string]string) (enabled []Bot, unknown []string) {
+	known := map[string]bool{}
+
+	for _, b := range all {
+		known[b.Name] = true
+
+		if tokens[b.Name] != "" {
+			enabled = append(enabled, b)
+		}
+	}
+
+	for name := range tokens {
+		if !known[name] {
+			unknown = append(unknown, name)
+		}
+	}
+
+	slices.Sort(unknown)
+
+	return enabled, unknown
+}
+
+// keyForge is the public bot of keyforge.cards. It is in the same Discord
+// application as the keyforge.cards Discord sign-in.
+func keyForge(d Deps) Bot {
+	gw := &gateway.Bot{Cards: d.Cards, Settings: d.Settings, Log: d.Log.With("bot", "keyforge")}
+
+	return Bot{
+		Name:     "keyforge",
+		Commands: commands.KeyForge(),
+		Interactions: func(key ed25519.PublicKey) http.Handler {
+			return &interactions.Handler{
+				PublicKey: key,
+				Cards:     d.Cards,
+				Settings:  d.Settings,
+				Log:       d.Log.With("bot", "keyforge"),
+			}
+		},
+		Gateway: gw.Run,
+	}
+}
