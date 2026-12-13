@@ -88,7 +88,7 @@ func (c *Client) Search(ctx context.Context, q string, limit int) (*Result, erro
 
 	var r Result
 
-	status, err := c.get(ctx, u, &r)
+	status, err := c.GetJSON(ctx, u, &r)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (c *Client) Fields(ctx context.Context) ([]Field, error) {
 		Fields []Field `json:"fields"`
 	}
 
-	status, err := c.get(ctx, c.Base+"/api/complete", &d)
+	status, err := c.GetJSON(ctx, c.Base+"/api/complete", &d)
 	if err == nil && status != http.StatusOK {
 		err = fmt.Errorf("the deck fields answered %d", status)
 	}
@@ -139,7 +139,9 @@ func (c *Client) Fields(ctx context.Context) ([]Field, error) {
 	return c.fields, nil
 }
 
-func (c *Client) get(ctx context.Context, u string, v any) (int, error) {
+// GetJSON fetches a URL of the site and decodes its JSON answer into v. It
+// returns the status, so a caller can read the error body of a 400.
+func (c *Client) GetJSON(ctx context.Context, u string, v any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		return 0, err

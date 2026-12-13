@@ -19,6 +19,7 @@ import (
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/decks"
+	"github.com/dmikalova/discord-bots/internal/gallery"
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
@@ -47,6 +48,23 @@ func (fakeDecks) Search(_ context.Context, q string, _ int) (*decks.Result, erro
 
 func (fakeDecks) Fields(context.Context) ([]decks.Field, error) {
 	return []decks.Field{{Name: "house", Desc: "A house"}, {Name: "set", Desc: "A set"}}, nil
+}
+
+type fakeGallery struct{}
+
+func (fakeGallery) Search(_ context.Context, q string, _ int) (*gallery.Result, error) {
+	switch q {
+	case "type:action":
+		return &gallery.Result{Total: 2, IDs: []string{"anger-brobnar", "gone"}}, nil
+	case "hose:dis":
+		return nil, &decks.ErrQuery{Message: "unknown field hose"}
+	}
+
+	return &gallery.Result{}, nil
+}
+
+func (fakeGallery) Fields(context.Context) ([]decks.Field, error) {
+	return []decks.Field{{Name: "type"}, {Name: "house"}}, nil
 }
 
 type fakeSettings struct{ m map[string]store.Settings }
@@ -81,6 +99,7 @@ func setup(t *testing.T) (*Handler, ed25519.PrivateKey, *fakeSettings) {
 		PublicKey: pub,
 		Cards:     fakeCards{snap},
 		Decks:     fakeDecks{},
+		Gallery:   fakeGallery{},
 		Settings:  settings,
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, priv, settings
@@ -201,6 +220,36 @@ func TestDeck(t *testing.T) {
 		if !strings.Contains(resp.Data.Content, tc.want) || len(resp.Data.Embeds) != tc.embeds {
 			t.Errorf("%s: resp = %+v", tc.query, resp.Data)
 		}
+	}
+}
+
+func TestCardQuery(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	cases := []struct {
+		query, want string
+		embeds      int
+	}{
+		{"type:action", "2 cards match `type:action`", 1},
+		{"hose:dis", "unknown field hose", 0},
+		{"type:none", "No card matches", 0},
+	}
+
+	for _, tc := range cases {
+		body := `{"type":2,"guild_id":"g","data":{"name":"card","options":[` +
+			`{"name":"name","type":3,"value":"` + tc.query + `"}]}}`
+
+		resp := post(t, h, priv, body)
+		if !strings.Contains(resp.Data.Content, tc.want) || len(resp.Data.Embeds) != tc.embeds {
+			t.Errorf("%s: resp = %+v", tc.query, resp.Data)
+		}
+	}
+
+	body := `{"type":4,"data":{"name":"card","options":[{"name":"name","type":3,"value":"house:mars ty","focused":true}]}}`
+
+	resp := post(t, h, priv, body)
+	if len(resp.Data.Choices) != 2 || resp.Data.Choices[1].Value != "house:mars type:" {
+		t.Fatalf("choices = %+v", resp.Data.Choices)
 	}
 }
 

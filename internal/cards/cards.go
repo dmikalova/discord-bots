@@ -45,6 +45,7 @@ type Snapshot struct {
 	Houses  map[string]string
 	cards   []*card.Card
 	byName  map[string]*card.Card
+	byID    map[string]*card.Card
 }
 
 // NewSnapshot indexes a dataset by folded title and alias.
@@ -54,11 +55,13 @@ func NewSnapshot(ds *card.Dataset) *Snapshot {
 		Houses:  ds.Labels["houses"],
 		cards:   make([]*card.Card, 0, len(ds.Cards)),
 		byName:  make(map[string]*card.Card, len(ds.Cards)*2),
+		byID:    make(map[string]*card.Card, len(ds.Cards)),
 	}
 
 	for i := range ds.Cards {
 		c := &ds.Cards[i]
 		s.cards = append(s.cards, c)
+		s.byID[c.ID] = c
 
 		// An evil twin shares its folded title with the original. The
 		// original keeps the bare name.
@@ -83,6 +86,17 @@ func (s *Snapshot) HouseName(slug string) string {
 	}
 
 	return slug
+}
+
+// ByID returns the card with a dataset ID.
+func (s *Snapshot) ByID(id string) (*card.Card, bool) {
+	if s == nil {
+		return nil, false
+	}
+
+	c, ok := s.byID[id]
+
+	return c, ok
 }
 
 // Find returns the card that name means: an exact title or alias first,

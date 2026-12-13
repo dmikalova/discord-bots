@@ -18,6 +18,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 | `internal/bots`         | The list of bots and what each one serves               |
 | `internal/cards`        | The card dataset, the name search and the card embeds   |
 | `internal/decks`        | The decks API client, deck embeds and query suggestions |
+| `internal/gallery`      | The gallery API client for the `/card` queries          |
 | `internal/commands`     | The slash command definitions and their registration    |
 | `internal/interactions` | The interactions endpoint: signature check and commands |
 | `internal/gateway`      | The Gateway connection and the bracket answers          |
@@ -67,6 +68,10 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 - **Brackets match from the start of a title.** `[name]` in chat matches an
   exact title or alias, or the start of a title. It never matches the middle
   of a title, because many brackets in chat are not card names.
+- **A query goes to its site.** A `/card` query calls `/api/cards` of the
+  gallery, and `/deck` calls `/api/search` of the decks site. Both sites
+  serve their fields at `/api/complete`. Never evaluate a query in the bot,
+  so the bot and the site always give the same results.
 - **Decks come from the decks API.** `/deck` and `d[deck name]` call
   `/api/search` on decks.keyforge.cards. `/deck` waits at most 2.3 s, then
   sends the search link. `d[]` is at most 3 searches in one message, so chat

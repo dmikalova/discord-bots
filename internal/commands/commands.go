@@ -40,7 +40,7 @@ func KeyForge() []*discordgo.ApplicationCommand {
 				{
 					Type:         discordgo.ApplicationCommandOptionString,
 					Name:         OptName,
-					Description:  "The card name",
+					Description:  "A card name, or a gallery query such as house:mars type:action",
 					Required:     true,
 					Autocomplete: true,
 				},

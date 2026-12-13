@@ -23,6 +23,7 @@ import (
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/decks"
+	"github.com/dmikalova/discord-bots/internal/gallery"
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
@@ -39,7 +40,8 @@ const (
 	completeBudget = 2 * time.Second
 )
 
-// maxDecks is the most decks that /deck shows.
+// maxDecks is the most decks that /deck shows, and the most cards that a
+// /card query shows.
 const maxDecks = 3
 
 // Cards is the part of the card loader that the handler uses.
@@ -52,6 +54,12 @@ type Cards interface {
 // Decks is the part of the decks client that the bot uses.
 type Decks interface {
 	Search(ctx context.Context, q string, limit int) (*decks.Result, error)
+	Fields(ctx context.Context) ([]decks.Field, error)
+}
+
+// Gallery is the part of the gallery client that /card uses.
+type Gallery interface {
+	Search(ctx context.Context, q string, limit int) (*gallery.Result, error)
 	Fields(ctx context.Context) ([]decks.Field, error)
 }
 
@@ -76,6 +84,7 @@ type Handler struct {
 	PublicKey ed25519.PublicKey
 	Cards     Cards
 	Decks     Decks
+	Gallery   Gallery
 	Settings  Settings
 	Log       *slog.Logger
 }
@@ -154,6 +163,17 @@ func (h *Handler) autocomplete(
 
 		switch o.Name {
 		case commands.OptName:
+			if gallery.IsQuery(typed) && h.Gallery != nil {
+				for _, c := range h.queryChoices(ctx, h.Gallery, typed) {
+					choices = append(
+						choices,
+						&discordgo.ApplicationCommandOptionChoice{Name: c.Name, Value: c.Value},
+					)
+				}
+
+				break
+			}
+
 			for _, c := range h.Cards.Current().Search(typed, maxChoices) {
 				choices = append(
 					choices,
@@ -161,7 +181,7 @@ func (h *Handler) autocomplete(
 				)
 			}
 		case commands.OptQuery:
-			for _, c := range h.deckChoices(ctx, typed) {
+			for _, c := range h.queryChoices(ctx, h.Decks, typed) {
 				choices = append(
 					choices,
 					&discordgo.ApplicationCommandOptionChoice{Name: c.Name, Value: c.Value},
@@ -198,11 +218,7 @@ func (h *Handler) card(
 	}
 
 	opts := options(data)
-
-	c, ok := snap.Find(opts[commands.OptName])
-	if !ok {
-		return private(fmt.Sprintf("No card matches %q.", opts[commands.OptName]))
-	}
+	name := strings.TrimSpace(opts[commands.OptName])
 
 	lang := opts[commands.OptLanguage]
 	if lang == "" && guildID != "" {
@@ -214,26 +230,96 @@ func (h *Handler) card(
 		lang = s.Language
 	}
 
+	loc := h.Cards.Localized(ctx, lang)
+
+	if gallery.IsQuery(name) && h.Gallery != nil {
+		return h.cardQuery(ctx, snap, loc, name)
+	}
+
+	c, ok := snap.Find(name)
+	if !ok {
+		return private(fmt.Sprintf("No card matches %q.", name))
+	}
+
 	return &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
-			Embeds: []*discordgo.MessageEmbed{
-				cards.Embed(snap, c, h.Cards.Localized(ctx, lang)),
-			},
+			Embeds:          []*discordgo.MessageEmbed{cards.Embed(snap, c, loc)},
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
 	}
 }
 
-// deckChoices suggests the fields and values of the deck query language.
-// Without the fields it offers only the query as typed.
-func (h *Handler) deckChoices(ctx context.Context, typed string) []decks.Choice {
+// cardQuery runs a gallery query and shows its first cards, with the number
+// of matches and a link to the gallery search.
+func (h *Handler) cardQuery(
+	ctx context.Context,
+	snap *cards.Snapshot,
+	loc *card.Localized,
+	q string,
+) *discordgo.InteractionResponse {
+	ctx, cancel := context.WithTimeout(ctx, deckBudget)
+	defer cancel()
+
+	r, err := h.Gallery.Search(ctx, q, maxDecks)
+
+	var bad *decks.ErrQuery
+
+	switch {
+	case errors.As(err, &bad):
+		return private(fmt.Sprintf("The card query is not valid: %s", bad.Message))
+	case err != nil:
+		h.Log.Warn("search the cards", "error", err)
+
+		return private("The card search did not answer in time. See the results at " +
+			gallery.SearchURL(q))
+	case r.Total == 0:
+		return private(fmt.Sprintf("No card matches `%s`.", q))
+	}
+
+	var embeds []*discordgo.MessageEmbed
+
+	for _, id := range r.IDs {
+		if c, ok := snap.ByID(id); ok {
+			embeds = append(embeds, cards.Embed(snap, c, loc))
+		}
+	}
+
+	return &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Content: fmt.Sprintf("%s %s `%s` · <%s>",
+				humanize(r.Total), plural(r.Total, "card matches", "cards match"), q,
+				gallery.SearchURL(q)),
+			Embeds:          embeds,
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
+		},
+	}
+}
+
+// plural picks the words for a count.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+
+	return many
+}
+
+// fieldSource gives the fields of a query language.
+type fieldSource interface {
+	Fields(ctx context.Context) ([]decks.Field, error)
+}
+
+// queryChoices suggests the fields and values of a query language. Without
+// the fields it offers only the query as typed.
+func (h *Handler) queryChoices(ctx context.Context, src fieldSource, typed string) []decks.Choice {
 	ctx, cancel := context.WithTimeout(ctx, completeBudget)
 	defer cancel()
 
-	fields, err := h.Decks.Fields(ctx)
+	fields, err := src.Fields(ctx)
 	if err != nil {
-		h.Log.Warn("read the deck fields", "error", err)
+		h.Log.Warn("read the query fields", "error", err)
 	}
 
 	return decks.Suggest(fields, typed)
@@ -277,16 +363,12 @@ func (h *Handler) deck(
 		embeds = append(embeds, decks.Embed(d, houseName))
 	}
 
-	noun := "decks match"
-	if r.Total == 1 {
-		noun = "deck matches"
-	}
-
 	return &discordgo.InteractionResponse{
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Content: fmt.Sprintf("%s %s `%s` · <%s>",
-				humanize(r.Total), noun, q, decks.SearchURL(q)),
+				humanize(r.Total), plural(r.Total, "deck matches", "decks match"), q,
+				decks.SearchURL(q)),
 			Embeds:          embeds,
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
@@ -376,7 +458,8 @@ func options(data discordgo.ApplicationCommandInteractionData) map[string]string
 const HelpText = "**KF Cards** shows KeyForge cards and decks from " +
 	"keyforge.cards.\n\n" +
 	"- `/card <name>` shows a card. Pick a `language` to see the card in " +
-	"another language.\n" +
+	"another language. Type a gallery query instead, such as " +
+	"`house:mars type:action`, to see the first 3 cards that match.\n" +
 	"- `[card name]` in a message shows that card. Put up to 10 names in " +
 	"one message. The name can be the start of a card title.\n" +
 	"- `/deck <query>` searches decks.keyforge.cards and shows the first 3 " +

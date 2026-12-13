@@ -39,6 +39,7 @@ type Bot struct {
 type Deps struct {
 	Cards    interactions.Cards
 	Decks    interactions.Decks
+	Gallery  interactions.Gallery
 	Settings interactions.Settings
 	Log      *slog.Logger
 }
@@ -91,6 +92,7 @@ func keyForge(d Deps) Bot {
 				PublicKey: key,
 				Cards:     d.Cards,
 				Decks:     d.Decks,
+				Gallery:   d.Gallery,
 				Settings:  d.Settings,
 				Log:       d.Log.With("bot", "keyforge"),
 			}
