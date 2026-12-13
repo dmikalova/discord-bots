@@ -383,7 +383,9 @@ const HelpText = "**KF Cards** shows KeyForge cards and decks from " +
 	"decks. Type the query to get the field names, such as `house:` or " +
 	"`card:`.\n" +
 	"- `d[deck name]` in a message shows that deck. Put up to 3 decks in " +
-	"one message.\n" +
+	"one message. If no deck matches, the bot says so for 30 seconds.\n" +
+	"- Edit or delete your message and the bot edits or deletes its " +
+	"answer, for one hour.\n" +
 	"- `/settings` lets members who can manage the server turn `[card name]` " +
 	"and `d[deck name]` off or set the card language of the server.\n" +
 	"- `/help` shows this message.\n\n" +

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -23,12 +25,18 @@ const Intents = discordgo.IntentsGuilds |
 // deckTimeout bounds the deck searches of one message.
 const deckTimeout = 5 * time.Second
 
-// Bot answers [card name] and d[deck name] in messages.
+// Bot answers [card name] and d[deck name] in messages, and keeps the
+// answer in step when the message changes.
 type Bot struct {
 	Cards    interactions.Cards
 	Decks    interactions.Decks
 	Settings interactions.Settings
 	Log      *slog.Logger
+	// MissLife is how long a reply with only misses stays. Zero means 30 s.
+	MissLife time.Duration
+
+	once  sync.Once
+	track *tracker
 }
 
 // Run connects to the Gateway and answers messages until ctx ends.
@@ -41,7 +49,19 @@ func (b *Bot) Run(ctx context.Context, token string) error {
 
 	s.Identify.Intents = Intents
 	s.AddHandler(func(s *discordgo.Session, m *discordgo.MessageCreate) {
-		b.onMessage(ctx, s, m)
+		if err := b.Answer(ctx, s, m.Message); err != nil {
+			b.Log.Warn("answer a message", "error", err)
+		}
+	})
+	s.AddHandler(func(s *discordgo.Session, m *discordgo.MessageUpdate) {
+		if err := b.Update(ctx, s, m.Message); err != nil {
+			b.Log.Warn("update a reply", "error", err)
+		}
+	})
+	s.AddHandler(func(s *discordgo.Session, m *discordgo.MessageDelete) {
+		if err := b.Delete(s, m.ChannelID, m.ID); err != nil {
+			b.Log.Warn("delete a reply", "error", err)
+		}
 	})
 	s.AddHandler(func(_ *discordgo.Session, r *discordgo.Ready) {
 		b.Log.Info("gateway ready", "servers", len(r.Guilds))
@@ -63,25 +83,66 @@ type Sender interface {
 		data *discordgo.MessageSend,
 		options ...discordgo.RequestOption,
 	) (*discordgo.Message, error)
+	ChannelMessageEditComplex(
+		m *discordgo.MessageEdit,
+		options ...discordgo.RequestOption,
+	) (*discordgo.Message, error)
+	ChannelMessageDelete(channelID, messageID string, options ...discordgo.RequestOption) error
 }
 
-func (b *Bot) onMessage(ctx context.Context, s *discordgo.Session, m *discordgo.MessageCreate) {
-	if err := b.Answer(ctx, s, m.Message); err != nil {
-		b.Log.Warn("answer a message", "error", err)
-	}
+// reply is the answer to one message. Misses are the lines for the
+// d[deck name] lookups that found no deck.
+type reply struct {
+	embeds []*discordgo.MessageEmbed
+	misses []string
 }
+
+func (r reply) empty() bool { return len(r.embeds) == 0 && len(r.misses) == 0 }
+
+func (r reply) content() string { return strings.Join(r.misses, "\n") }
 
 // Answer replies to a message with the cards and decks that it names in
 // brackets. It ignores bots, direct messages and servers that turned
-// brackets off.
+// brackets off. A reply with only misses deletes itself after a short time,
+// because Discord has no private reply to a chat message.
 func (b *Bot) Answer(ctx context.Context, s Sender, m *discordgo.Message) error {
 	if m.Author == nil || m.Author.Bot || m.GuildID == "" {
 		return nil
 	}
 
+	b.replies().seen(m.ID, m.Content)
+
+	r := b.build(ctx, m)
+	if r.empty() {
+		return nil
+	}
+
+	return b.send(s, m, r)
+}
+
+func (b *Bot) send(s Sender, m *discordgo.Message, r reply) error {
+	sent, err := s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
+		Content:         r.content(),
+		Embeds:          r.embeds,
+		Reference:       m.Reference(),
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
+	})
+	if err != nil {
+		return fmt.Errorf("send the cards: %w", err)
+	}
+
+	b.replies().setReply(m.ID, sent.ID, len(r.embeds) > 0)
+	b.expire(s, m.ChannelID, m.ID, sent.ID, len(r.embeds) > 0)
+
+	return nil
+}
+
+// build finds the cards and decks of a message. It is empty when the
+// server turned brackets off.
+func (b *Bot) build(ctx context.Context, m *discordgo.Message) reply {
 	lookups := Parse(m.Content)
 	if len(lookups.Cards) == 0 && len(lookups.Decks) == 0 {
-		return nil
+		return reply{}
 	}
 
 	settings, err := b.Settings.Get(ctx, m.GuildID)
@@ -90,66 +151,65 @@ func (b *Bot) Answer(ctx context.Context, s Sender, m *discordgo.Message) error 
 	}
 
 	if !settings.Brackets {
-		return nil
+		return reply{}
 	}
 
 	snap := b.Cards.Current()
 	loc := b.Cards.Localized(ctx, settings.Language)
 
-	var embeds []*discordgo.MessageEmbed
+	var r reply
 
 	for _, name := range lookups.Cards {
 		if c, ok := snap.Match(name); ok {
-			embeds = append(embeds, cards.Embed(snap, c, loc))
+			r.embeds = append(r.embeds, cards.Embed(snap, c, loc))
 		}
 	}
 
-	embeds = append(embeds, b.deckEmbeds(ctx, snap, lookups.Decks)...)
-	embeds = embeds[:min(len(embeds), MaxCards)]
+	found, misses := b.findDecks(ctx, snap, lookups.Decks)
+	r.embeds = append(r.embeds, found...)
+	r.embeds = r.embeds[:min(len(r.embeds), MaxCards)]
+	r.misses = misses
 
-	if len(embeds) == 0 {
-		return nil
-	}
-
-	_, err = s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
-		Embeds:          embeds,
-		Reference:       m.Reference(),
-		AllowedMentions: &discordgo.MessageAllowedMentions{},
-	})
-	if err != nil {
-		return fmt.Errorf("send the cards: %w", err)
-	}
-
-	return nil
+	return r
 }
 
-// deckEmbeds finds the first deck of each name. A failed search skips the
-// deck: a wrong reply is worse than no reply in a chat.
-func (b *Bot) deckEmbeds(
+// findDecks finds the deck of each name. A card name that finds nothing
+// gets no answer, because many brackets in chat are not card names. A deck
+// name gets a miss line, because d[] is always meant as a deck.
+func (b *Bot) findDecks(
 	ctx context.Context,
 	snap *cards.Snapshot,
 	names []string,
-) []*discordgo.MessageEmbed {
+) (found []*discordgo.MessageEmbed, misses []string) {
 	if b.Decks == nil || len(names) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, deckTimeout)
 	defer cancel()
 
-	var out []*discordgo.MessageEmbed
-
 	for _, name := range names {
-		r, err := b.Decks.Search(ctx, decks.NameQuery(name), 1)
-		if err != nil {
-			b.Log.Warn("search a deck", "error", err)
+		q := decks.NameQuery(name)
+		if q == "" {
 			continue
 		}
 
-		if len(r.Decks) > 0 {
-			out = append(out, decks.Embed(r.Decks[0], snap.HouseName))
+		r, err := b.Decks.Search(ctx, q, decks.NameCandidates)
+		if err != nil {
+			b.Log.Warn("search a deck", "error", err)
+			misses = append(misses, fmt.Sprintf(
+				"I could not search for d[%s] now. Try <%s>", name, decks.SearchURL(q)))
+
+			continue
+		}
+
+		if d, ok := decks.PickName(r.Decks, name); ok {
+			found = append(found, decks.Embed(d, snap.HouseName))
+		} else {
+			misses = append(misses, fmt.Sprintf(
+				"No deck matches d[%s]. Search: <%s>", name, decks.SearchURL(q)))
 		}
 	}
 
-	return out
+	return found, misses
 }

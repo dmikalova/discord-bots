@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -163,11 +164,43 @@ func (c *Client) get(ctx context.Context, u string, v any) (int, error) {
 	return resp.StatusCode, nil
 }
 
-// NameQuery is the query of a deck name, as d[name] gives it.
+// NameCandidates is how many decks a name search reads, so that an exact
+// name can win over a name that only has the same words.
+const NameCandidates = 10
+
+// NameQuery is the query of a deck name, as d[name] gives it. It is the
+// same query as a name search on the decks site.
 func NameQuery(name string) string {
 	name = strings.TrimSpace(strings.ReplaceAll(name, `"`, ""))
+	if name == "" {
+		return ""
+	}
 
 	return `name:"` + name + `"`
+}
+
+// PickName returns the deck whose name has the same words as name, else
+// the first deck.
+func PickName(ds []Deck, name string) (Deck, bool) {
+	if len(ds) == 0 {
+		return Deck{}, false
+	}
+
+	want := strings.Join(nameWords(name), " ")
+	for _, d := range ds {
+		if strings.Join(nameWords(d.Name), " ") == want {
+			return d, true
+		}
+	}
+
+	return ds[0], true
+}
+
+// nameWords returns the lower-case runs of letters and digits of a name.
+func nameWords(name string) []string {
+	return strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 }
 
 // SearchURL is the search page of a query.

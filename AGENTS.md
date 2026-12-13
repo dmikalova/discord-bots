@@ -71,3 +71,10 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   `/api/search` on decks.keyforge.cards. `/deck` waits at most 2.3 s, then
   sends the search link. `d[]` is at most 3 searches in one message, so chat
   cannot flood the decks site.
+- **Answers follow their message.** The Gateway keeps the messages of the
+  last hour in memory. An edit sends, edits or deletes the answer, and a
+  delete deletes it. A restart forgets the messages, so older edits get no
+  answer.
+- **A deck miss is short-lived.** Discord has no private reply to a chat
+  message. A `d[]` that finds no deck gets a reply that the bot deletes
+  after 30 s. A `[card name]` that finds no card gets no reply.

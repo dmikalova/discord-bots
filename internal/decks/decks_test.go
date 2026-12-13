@@ -148,6 +148,19 @@ func TestNameQueryAndEmbed(t *testing.T) {
 		t.Errorf("name query %q", got)
 	}
 
+	ds := []Deck{{Name: "Kjell, the Wild Century"}, {Name: "Wild “Century” Kjell"}}
+	if d, ok := PickName(ds, "wild century kjell"); !ok || d.Name != ds[1].Name {
+		t.Errorf("PickName = %q", d.Name)
+	}
+
+	if d, _ := PickName(ds, "kjell wild"); d.Name != ds[0].Name {
+		t.Errorf("PickName without an exact name = %q", d.Name)
+	}
+
+	if _, ok := PickName(nil, "x"); ok {
+		t.Error("PickName found a deck in no decks")
+	}
+
 	e := Embed(
 		Deck{
 			Name:     "D",
