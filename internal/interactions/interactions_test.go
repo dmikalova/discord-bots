@@ -16,6 +16,7 @@ import (
 	"github.com/dmikalova/keyforge-data/card"
 
 	"github.com/dmikalova/discord-bots/internal/cards"
+	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
@@ -187,6 +188,22 @@ func TestParsePublicKey(t *testing.T) {
 	for _, bad := range []string{"", "zz", strings.Repeat("ab", 31)} {
 		if _, err := ParsePublicKey(bad); err == nil {
 			t.Errorf("%q: no error", bad)
+		}
+	}
+}
+
+func TestHelpNamesEveryCommand(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	resp := post(t, h, priv, `{"type":2,"guild_id":"g","data":{"name":"help"}}`)
+	if resp.Data == nil || resp.Data.Content != HelpText ||
+		resp.Data.Flags != discordgo.MessageFlagsEphemeral {
+		t.Fatalf("resp = %+v", resp)
+	}
+
+	for _, c := range commands.KeyForge() {
+		if !strings.Contains(HelpText, "`/"+c.Name) {
+			t.Errorf("/help does not name /%s", c.Name)
 		}
 	}
 }

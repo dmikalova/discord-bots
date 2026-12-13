@@ -107,6 +107,8 @@ func (h *Handler) answer(
 		switch data.Name {
 		case commands.Card:
 			return h.card(ctx, in.GuildID, data)
+		case commands.Help:
+			return private(HelpText)
 		case commands.Settings:
 			return h.settings(ctx, in.GuildID, data)
 		}
@@ -259,6 +261,18 @@ func options(data discordgo.ApplicationCommandInteractionData) map[string]string
 
 	return out
 }
+
+// HelpText is the answer to /help. Name every command in it: a test checks
+// this.
+const HelpText = "**KF Cards** shows KeyForge cards from keyforge.cards.\n\n" +
+	"- `/card <name>` shows a card. Pick a `language` to see the card in " +
+	"another language.\n" +
+	"- `[card name]` in a message shows that card. Put up to 10 names in " +
+	"one message. The name can be the start of a card title.\n" +
+	"- `/settings` lets members who can manage the server turn `[card name]` " +
+	"off or set the card language of the server.\n" +
+	"- `/help` shows this message.\n\n" +
+	"More KeyForge tools: https://keyforge.cards"
 
 // private is a message that only the member who used the command sees.
 func private(text string) *discordgo.InteractionResponse {

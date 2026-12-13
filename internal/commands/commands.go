@@ -13,6 +13,7 @@ import (
 // The command and option names. Discord sends them back in each interaction.
 const (
 	Card     = "card"
+	Help     = "help"
 	Settings = "settings"
 
 	OptName     = "name"
@@ -48,6 +49,11 @@ func KeyForge() []*discordgo.ApplicationCommand {
 					Autocomplete: true,
 				},
 			},
+		},
+		{
+			Name:        Help,
+			Description: "Show what the bot can do",
+			Contexts:    &guildOnly,
 		},
 		{
 			Name:                     Settings,
