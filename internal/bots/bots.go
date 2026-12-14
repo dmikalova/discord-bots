@@ -9,12 +9,16 @@ package bots
 import (
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"golang.org/x/sync/errgroup"
 
+	"github.com/dmikalova/discord-bots/internal/assessments"
 	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/gateway"
 	"github.com/dmikalova/discord-bots/internal/interactions"
@@ -28,8 +32,9 @@ type Bot struct {
 	// Commands are its slash commands. The service registers them at boot.
 	Commands []*discordgo.ApplicationCommand
 	// Interactions makes the handler of its interactions endpoint from the
-	// public key of the application. Nil means no endpoint.
-	Interactions func(key ed25519.PublicKey) http.Handler
+	// public key and the owner IDs of the application. Nil means no
+	// endpoint.
+	Interactions func(key ed25519.PublicKey, owners []string) http.Handler
 	// Gateway holds its Gateway connection until ctx ends. Nil means the bot
 	// needs no Gateway. Only message content needs the Gateway.
 	Gateway func(ctx context.Context, token string) error
@@ -41,7 +46,18 @@ type Deps struct {
 	Decks    interactions.Decks
 	Gallery  interactions.Gallery
 	Settings interactions.Settings
-	Log      *slog.Logger
+	// Assessments is the store of the assessments posts. Nil turns them off.
+	Assessments Assessments
+	// LearnSecret is the bearer secret of the learn bot API. Empty turns
+	// the assessments posts off.
+	LearnSecret string
+	Log         *slog.Logger
+}
+
+// Assessments is the store of the assessments switch and posts.
+type Assessments interface {
+	interactions.Assessments
+	assessments.Store
 }
 
 // All returns every bot that this process knows. A bot runs only if its
@@ -87,16 +103,45 @@ func keyForge(d Deps) Bot {
 	return Bot{
 		Name:     "keyforge",
 		Commands: commands.KeyForge(),
-		Interactions: func(key ed25519.PublicKey) http.Handler {
-			return &interactions.Handler{
+		Interactions: func(key ed25519.PublicKey, owners []string) http.Handler {
+			h := &interactions.Handler{
 				PublicKey: key,
 				Cards:     d.Cards,
 				Decks:     d.Decks,
 				Gallery:   d.Gallery,
 				Settings:  d.Settings,
+				Owners:    owners,
 				Log:       d.Log.With("bot", "keyforge"),
 			}
+			if d.Assessments != nil {
+				h.Assessments = d.Assessments
+			}
+
+			return h
 		},
-		Gateway: gw.Run,
+		Gateway: func(ctx context.Context, token string) error {
+			if d.Assessments == nil || d.LearnSecret == "" {
+				return gw.Run(ctx, token)
+			}
+
+			rest, err := discordgo.New("Bot " + token)
+			if err != nil {
+				return fmt.Errorf("make the Discord client: %w", err)
+			}
+
+			p := &assessments.Poster{
+				Secret:  d.LearnSecret,
+				HTTP:    &http.Client{Timeout: 20 * time.Second},
+				Store:   d.Assessments,
+				Discord: rest,
+				Log:     d.Log.With("bot", "keyforge", "part", "assessments"),
+			}
+
+			g, gctx := errgroup.WithContext(ctx)
+			g.Go(func() error { return gw.Run(gctx, token) })
+			g.Go(func() error { return p.Run(gctx) })
+
+			return g.Wait()
+		},
 	}
 }

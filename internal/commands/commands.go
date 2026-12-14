@@ -16,11 +16,15 @@ const (
 	Deck     = "deck"
 	Help     = "help"
 	Settings = "settings"
+	// Assessments turns the assessments posts of a server on or off. Only
+	// the owner of the bot may use it.
+	Assessments = "assessments"
 
 	OptName     = "name"
 	OptQuery    = "query"
 	OptLanguage = "language"
 	OptBrackets = "brackets"
+	OptOn       = "on"
 )
 
 // CardField is a /card option for one field of the gallery query
@@ -66,6 +70,10 @@ func cardFieldOptions() []*discordgo.ApplicationCommandOption {
 // manageServer limits /settings to the members who may manage the server.
 // A server admin can change it in the server's Integrations settings.
 var manageServer = int64(discordgo.PermissionManageGuild)
+
+// administrator hides /assessments from the members who are not admins.
+// The handler also checks that the member owns the bot.
+var administrator = int64(discordgo.PermissionAdministrator)
 
 // KeyForge returns the slash commands of the keyforge bot.
 func KeyForge() []*discordgo.ApplicationCommand {
@@ -132,6 +140,19 @@ func KeyForge() []*discordgo.ApplicationCommand {
 					Name:         OptLanguage,
 					Description:  "The default language of the card images",
 					Autocomplete: true,
+				},
+			},
+		},
+		{
+			Name:                     Assessments,
+			Description:              "For the bot owner: post the rulings that wait for review in #assessments",
+			Contexts:                 &guildOnly,
+			DefaultMemberPermissions: &administrator,
+			Options: []*discordgo.ApplicationCommandOption{
+				{
+					Type:        discordgo.ApplicationCommandOptionBoolean,
+					Name:        OptOn,
+					Description: "Post the assessments in this server",
 				},
 			},
 		},

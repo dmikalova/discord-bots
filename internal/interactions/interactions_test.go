@@ -402,3 +402,77 @@ func TestCardFieldAnswers(t *testing.T) {
 		t.Fatalf("house choices = %+v", resp.Data.Choices)
 	}
 }
+
+type fakeAssessments struct{ on map[string]string }
+
+func (f *fakeAssessments) Assessments(_ context.Context, g string) (bool, error) {
+	_, ok := f.on[g]
+	return ok, nil
+}
+
+func (f *fakeAssessments) SetAssessments(_ context.Context, g string, on bool, by string) error {
+	if on {
+		f.on[g] = by
+	} else {
+		delete(f.on, g)
+	}
+
+	return nil
+}
+
+func TestAssessments(t *testing.T) {
+	h, priv, _ := setup(t)
+	fa := &fakeAssessments{on: map[string]string{}}
+	h.Assessments, h.Owners = fa, []string{"owner"}
+
+	send := func(user, opts string) string {
+		t.Helper()
+
+		body := `{"type":2,"guild_id":"g","member":{"user":{"id":"` + user + `"}},` +
+			`"data":{"name":"assessments","options":[` + opts + `]}}`
+
+		return post(t, h, priv, body).Data.Content
+	}
+
+	if got := send(
+		"admin",
+		`{"name":"on","type":5,"value":true}`,
+	); !strings.Contains(
+		got,
+		"Only the owner",
+	) ||
+		len(fa.on) != 0 {
+		t.Fatalf("a server admin turned it on: %q %v", got, fa.on)
+	}
+
+	if got := send(
+		"owner",
+		`{"name":"on","type":5,"value":true}`,
+	); !strings.Contains(
+		got,
+		"Assessments: on",
+	) ||
+		fa.on["g"] != "owner" {
+		t.Fatalf("owner on: %q %v", got, fa.on)
+	}
+
+	if got := send("owner", ""); !strings.Contains(got, "Assessments: on") {
+		t.Fatalf("status: %q", got)
+	}
+
+	if got := send(
+		"owner",
+		`{"name":"on","type":5,"value":false}`,
+	); !strings.Contains(
+		got,
+		"off",
+	) ||
+		len(fa.on) != 0 {
+		t.Fatalf("owner off: %q %v", got, fa.on)
+	}
+
+	h.Assessments = nil
+	if got := send("owner", ""); !strings.Contains(got, "off for this bot") {
+		t.Fatalf("no store: %q", got)
+	}
+}

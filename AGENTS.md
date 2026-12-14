@@ -23,6 +23,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 | `internal/interactions` | The interactions endpoint: signature check and commands |
 | `internal/gateway`      | The Gateway connection and the bracket answers          |
 | `internal/store`        | The settings of each Discord server in Postgres         |
+| `internal/assessments`  | The rulings that wait for review, as forum posts        |
 | `internal/server`       | The routes, the health check and the rate limit         |
 | `db/schema.hcl`         | The Atlas schema that CI applies to Supabase            |
 
@@ -64,6 +65,15 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   off an endpoint that accepts a bad signature.
 - **Answer in 3 seconds.** Discord drops a slow interaction. Do not call a
   slow service before the answer. Send a deferred answer for slow work.
+- **Assessments only in servers that the owner turns on.** `/assessments`
+  works only for an owner of the application (`app.Owner` or the team).
+  The Gateway instance reads `/api/bot/assessments` of keyforge-learn once a
+  minute with `LEARN_BOT_SECRET`. It posts at most 10 waiting rulings in the
+  forum named `assessments` and closes a post when its ruling stops
+  waiting. Without the secret the posts are off. The verdicts stay on learn.
+- **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
+  database with `db/schema.hcl` applied. The test empties the assessments
+  tables. Without the variable it skips.
 - **Mention nobody.** Every message sets empty allowed mentions.
 - **Brackets match from the start of a title.** `[name]` in chat matches an
   exact title or alias, or the start of a title. It never matches the middle

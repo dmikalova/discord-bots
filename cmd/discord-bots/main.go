@@ -84,11 +84,13 @@ func run() error {
 
 	enabled, unknown := bots.Enabled(
 		bots.All(bots.Deps{
-			Cards:    loader,
-			Decks:    decks.NewClient(),
-			Gallery:  gallery.NewClient(),
-			Settings: db,
-			Log:      log,
+			Cards:       loader,
+			Decks:       decks.NewClient(),
+			Gallery:     gallery.NewClient(),
+			Settings:    db,
+			Assessments: db,
+			LearnSecret: cfg.LearnSecret,
+			Log:         log,
 		}),
 		cfg.Tokens,
 	)
@@ -157,7 +159,7 @@ func startBot(b bots.Bot, token string, log *slog.Logger) (http.Handler, error) 
 		log.Info("commands registered", "bot", b.Name)
 	}
 
-	return b.Interactions(key), nil
+	return b.Interactions(key, owners(app)), nil
 }
 
 // runGateway serves the startup probe and holds the Gateway connection of
@@ -183,6 +185,28 @@ func runGateway(
 	}
 
 	return g.Wait()
+}
+
+// owners returns the Discord user IDs that own an application: the owner,
+// or each member of the team that owns it.
+func owners(app *discordgo.Application) []string {
+	var out []string
+
+	if app.Team != nil {
+		for _, m := range app.Team.Members {
+			if m.User != nil {
+				out = append(out, m.User.ID)
+			}
+		}
+
+		return out
+	}
+
+	if app.Owner != nil {
+		out = append(out, app.Owner.ID)
+	}
+
+	return out
 }
 
 func serve(ctx context.Context, port string, h http.Handler, log *slog.Logger) error {
