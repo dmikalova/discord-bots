@@ -46,6 +46,27 @@ type fakeDiscord struct {
 	started []string
 	sent    []string
 	edits   []string
+	// bodies records each edit of a first message, pins each pin.
+	bodies []string
+	pins   []string
+}
+
+func (f *fakeDiscord) ChannelMessageEditComplex(
+	m *discordgo.MessageEdit, _ ...discordgo.RequestOption,
+) (*discordgo.Message, error) {
+	if m.AllowedMentions == nil || len(m.AllowedMentions.Parse) != 0 {
+		return nil, fmt.Errorf("an edit may mention people")
+	}
+
+	f.bodies = append(f.bodies, m.Channel+"/"+m.ID+" "+strings.SplitN(*m.Content, "\n", 2)[0])
+
+	return &discordgo.Message{}, nil
+}
+
+func (f *fakeDiscord) ChannelMessagePin(ch, id string, _ ...discordgo.RequestOption) error {
+	f.pins = append(f.pins, ch+"/"+id)
+
+	return nil
 }
 
 func (f *fakeDiscord) UserGuilds(
@@ -98,7 +119,11 @@ func (f *fakeDiscord) ChannelMessageSendComplex(
 func (f *fakeDiscord) ChannelEditComplex(
 	ch string, e *discordgo.ChannelEdit, _ ...discordgo.RequestOption,
 ) (*discordgo.Channel, error) {
-	f.edits = append(f.edits, fmt.Sprintf("%s archived=%v", ch, *e.Archived))
+	if e.Name != "" {
+		f.edits = append(f.edits, ch+" name="+e.Name)
+	} else {
+		f.edits = append(f.edits, fmt.Sprintf("%s archived=%v", ch, *e.Archived))
+	}
 
 	return &discordgo.Channel{}, nil
 }
@@ -109,11 +134,12 @@ func items(ids ...string) []Item {
 		out = append(
 			out,
 			Item{
-				ID:     id,
-				Kind:   "commentary",
-				Step:   "judge",
-				Needed: 2,
-				Answer: "Text " + id,
+				ID:       id,
+				Kind:     "commentary",
+				Step:     "judge",
+				Needed:   2,
+				Answer:   "Text " + id,
+				Revision: 1,
 				Cards: []string{
 					"Card " + id,
 				},
@@ -186,6 +212,7 @@ func TestPosterOnce(t *testing.T) {
 	// Only the server that is on and has a forum gets posts, at most
 	// MaxOpen. The server that is off gets none, though it has a forum.
 	if len(dc.started) != MaxOpen || dc.started[0] != "forum1 Commentary: Card r00" ||
+		len(dc.pins) != MaxOpen || dc.pins[0] != "t1/t1" ||
 		len(st.posts["g2"]) != 0 || len(st.posts["g3"]) != 0 {
 		t.Fatalf("started %v, g2 posts %v, g3 posts %v", dc.started, st.posts["g2"], st.posts["g3"])
 	}
@@ -227,6 +254,51 @@ func TestPosterOnce(t *testing.T) {
 		t.Errorf("sent %v", dc.sent)
 	}
 
+	// A new revision of r01 renames its post, edits the first message and
+	// notes the revision. A new approval edits only the first message.
+	list[1].Label, list[1].Revision = "Edit Commentary", 2
+	list[1].AnswerDiff = []DiffPart{{"=", "Text "}, {"-", "r01"}, {"+", "r01b"}}
+	dc.edits, dc.sent = nil, nil
+
+	if err := p.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(dc.edits) != 1 || dc.edits[0] != "t2 name=Edit Commentary: Card r01" ||
+		len(dc.bodies) != 1 || dc.bodies[0] != "t2/t2 Waits for judge approval 1 of 2." ||
+		len(
+			dc.sent,
+		) != 1 || dc.sent[0] != "t2 Revision 2 is up. The first message of the post shows it." {
+		t.Fatalf("revision: edits %v bodies %v sent %v", dc.edits, dc.bodies, dc.sent)
+	}
+
+	list[1].Approvals = 1
+	dc.edits, dc.sent, dc.bodies = nil, nil, nil
+
+	if err := p.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(dc.edits) != 0 || len(dc.sent) != 0 || len(dc.bodies) != 1 {
+		t.Fatalf("approval: edits %v bodies %v sent %v", dc.edits, dc.bodies, dc.sent)
+	}
+
+	// A post from before the bot kept the revision gets its pin and its new
+	// text, with no revision note.
+	old := st.posts["g1"]["r02"]
+	old.Revision, old.Digest = 0, ""
+	st.posts["g1"]["r02"] = old
+	dc.edits, dc.sent, dc.bodies, dc.pins = nil, nil, nil, nil
+
+	if err := p.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(dc.pins) != 1 || dc.pins[0] != "t3/t3" || len(dc.sent) != 0 || len(dc.edits) != 1 ||
+		len(dc.bodies) != 1 {
+		t.Fatalf("old post: pins %v sent %v edits %v", dc.pins, dc.sent, dc.edits)
+	}
+
 	// A wrong secret is an error, and nothing changes.
 	p.Secret = "x"
 	if err := p.Once(ctx); err == nil || !strings.Contains(err.Error(), "401") {
@@ -261,6 +333,26 @@ func TestTitleAndBody(t *testing.T) {
 		"Source: Bad Penny Press: Issue #9 <https://x/9>\n\n**Q:** Q?\n**A:** A.\n\n"+
 		"Give your verdict on the review page: <https://x/1>" {
 		t.Errorf("body with a source %q", got)
+	}
+
+	edit := Item{
+		Label: "Edit FAQ", Step: "judge", Needed: 2, Revision: 3, Question: "Q?", Answer: "A b.",
+		Cards: []string{"Anger"}, URL: "https://x/3",
+		AnswerDiff: []DiffPart{{"=", "A "}, {"-", "*a* "}, {"+", "b."}},
+	}
+
+	if got := Title(edit); got != "Edit FAQ: Anger" {
+		t.Errorf("edit title %q", got)
+	}
+
+	if got := Body(edit); !strings.Contains(got, "**What changes**\nA ~~\\*a\\*~~ __b.__\n\n"+
+		"**New text**\n**Q:** Q?\n**A:** A b.") {
+		t.Errorf("edit body %q", got)
+	}
+
+	if got := Revised(edit); got != "Revision 3 is up. The first message of the post shows it.\n\n"+
+		"A ~~\\*a\\*~~ __b.__" {
+		t.Errorf("revised %q", got)
 	}
 
 	long := Item{

@@ -92,6 +92,22 @@ table "assessment_posts" {
     default = true
   }
 
+  // The revision of the ruling that the post shows. A new revision gets a
+  // note in the post. 0 is a post from before the bot kept it.
+  column "revision" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+
+  // The hash of the title and the first message of the post. A change of
+  // either edits the post.
+  column "digest" {
+    type    = text
+    null    = false
+    default = ""
+  }
+
   column "created_at" {
     type    = timestamptz
     null    = false

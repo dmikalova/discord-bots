@@ -12,6 +12,8 @@ package assessments
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,6 +72,20 @@ type Item struct {
 	// rewrites.
 	OriginTitle string `json:"origin_title"`
 	OriginURL   string `json:"origin_url"`
+	// Label names the ruling in the review, such as "New Commentary".
+	Label string `json:"label"`
+	// Revision is the number of the newest revision.
+	Revision int `json:"revision"`
+	// QuestionDiff and AnswerDiff are the word changes of an edit.
+	QuestionDiff []DiffPart `json:"question_diff"`
+	AnswerDiff   []DiffPart `json:"answer_diff"`
+}
+
+// DiffPart is a run of words: "=" for words that stay, "-" for removed
+// words and "+" for added words.
+type DiffPart struct {
+	Op   string `json:"op"`
+	Text string `json:"text"`
 }
 
 // Store is the part of the bot store that the poster uses.
@@ -103,6 +119,11 @@ type Discord interface {
 		data *discordgo.ChannelEdit,
 		options ...discordgo.RequestOption,
 	) (*discordgo.Channel, error)
+	ChannelMessageEditComplex(
+		m *discordgo.MessageEdit,
+		options ...discordgo.RequestOption,
+	) (*discordgo.Message, error)
+	ChannelMessagePin(channelID, messageID string, options ...discordgo.RequestOption) error
 }
 
 // Poster keeps the forum posts in step with the waiting rulings.
@@ -238,9 +259,9 @@ func (p *Poster) guild(ctx context.Context, guildID string, items []Item) error 
 		return err
 	}
 
-	waiting := make(map[string]bool, len(items))
+	waiting := make(map[string]Item, len(items))
 	for _, it := range items {
-		waiting[it.ID] = true
+		waiting[it.ID] = it
 	}
 
 	open := 0
@@ -250,8 +271,12 @@ func (p *Poster) guild(ctx context.Context, guildID string, items []Item) error 
 			continue
 		}
 
-		if waiting[post.RulingID] {
+		if it, ok := waiting[post.RulingID]; ok {
 			open++
+
+			if err := p.refresh(ctx, guildID, post, it); err != nil {
+				return err
+			}
 
 			continue
 		}
@@ -313,7 +338,70 @@ func (p *Poster) create(ctx context.Context, guildID, forum string, it Item) err
 		return fmt.Errorf("start a post: %w", err)
 	}
 
-	return p.Store.SavePost(ctx, guildID, store.Post{RulingID: it.ID, ThreadID: th.ID, Open: true})
+	p.pin(th.ID)
+
+	return p.Store.SavePost(ctx, guildID, store.Post{
+		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision, Digest: Digest(it),
+	})
+}
+
+// pin pins the first message of a post, so that it is easy to find after a
+// long discussion. The ID of the first message of a forum post is the post
+// ID. A pin needs the Pin Messages permission: without it the post stays
+// unpinned.
+func (p *Poster) pin(threadID string) {
+	if err := p.Discord.ChannelMessagePin(threadID, threadID); err != nil {
+		p.Log.Warn("pin the first message of a post", "thread", threadID, "error", err)
+	}
+}
+
+// refresh edits an open post when its title or first message changed, and
+// notes a new revision of the ruling in the post.
+func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, it Item) error {
+	d := Digest(it)
+	if post.Digest == d && post.Revision == it.Revision {
+		return nil
+	}
+
+	oldTitle, oldBody, _ := strings.Cut(post.Digest, ":")
+	newTitle, newBody, _ := strings.Cut(d, ":")
+
+	// Discord allows few renames of a channel, so a rename waits for a new
+	// title.
+	if oldTitle != newTitle {
+		if _, err := p.Discord.ChannelEditComplex(post.ThreadID,
+			&discordgo.ChannelEdit{Name: Title(it)}); err != nil {
+			return fmt.Errorf("rename the post: %w", err)
+		}
+	}
+
+	if oldBody != newBody {
+		body := Body(it)
+		if _, err := p.Discord.ChannelMessageEditComplex(&discordgo.MessageEdit{
+			Channel: post.ThreadID, ID: post.ThreadID, Content: &body,
+			AllowedMentions: noMentions(),
+		}); err != nil {
+			return fmt.Errorf("edit the first message: %w", err)
+		}
+	}
+
+	switch {
+	case post.Revision == 0:
+		// A post from before the bot kept the revision has no pin yet.
+		p.pin(post.ThreadID)
+	case post.Revision != it.Revision:
+		_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
+			Content:         Revised(it),
+			AllowedMentions: noMentions(),
+		})
+		if err != nil {
+			return fmt.Errorf("note the new revision: %w", err)
+		}
+	}
+
+	post.Revision, post.Digest = it.Revision, d
+
+	return p.Store.SavePost(ctx, guildID, post)
 }
 
 func (p *Poster) close(ctx context.Context, guildID string, post store.Post) error {
@@ -353,15 +441,23 @@ func (p *Poster) reopen(ctx context.Context, guildID string, post store.Post, it
 	}
 
 	post.Open = true
+	if err := p.Store.SavePost(ctx, guildID, post); err != nil {
+		return err
+	}
 
-	return p.Store.SavePost(ctx, guildID, post)
+	return p.refresh(ctx, guildID, post, it)
 }
 
-// Title is the post title: the kind and the cards of the ruling.
+// Title is the post title: the label and the cards of the ruling, such as
+// "New Commentary: Anger".
 func Title(it Item) string {
-	name := map[string]string{
-		"faq": "FAQ", "ruling": "FFG ruling", "commentary": "Commentary",
-	}[it.Kind]
+	name := it.Label
+	if name == "" {
+		name = map[string]string{
+			"faq": "FAQ", "ruling": "FFG ruling", "commentary": "Commentary",
+		}[it.Kind]
+	}
+
 	if name == "" {
 		name = "Ruling"
 	}
@@ -399,8 +495,93 @@ func Body(it Item) string {
 		text = "**Q:** " + it.Question + "\n**A:** " + it.Answer
 	}
 
+	if d := diffText(it); d != "" {
+		text = "**What changes**\n" + d + "\n\n**New text**\n" + text
+	}
+
 	return cut(step+"\n\n"+text, maxMessage-len(link)) + link
 }
+
+// Revised is the note of a new revision in a post.
+func Revised(it Item) string {
+	msg := fmt.Sprintf("Revision %d is up. The first message of the post shows it.", it.Revision)
+	if d := diffText(it); d != "" {
+		msg += "\n\n" + d
+	}
+
+	return cut(msg, maxMessage)
+}
+
+// Digest is a hash of the title and a hash of the first message of a post,
+// joined by a colon.
+func Digest(it Item) string {
+	return hash(Title(it)) + ":" + hash(Body(it))
+}
+
+func hash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+
+	return hex.EncodeToString(sum[:8])
+}
+
+// diffText writes the word changes in Discord markdown: removed words
+// struck out and added words underlined.
+func diffText(it Item) string {
+	var lines []string
+
+	if q := diffLine(it.QuestionDiff); q != "" {
+		lines = append(lines, "**Q:** "+q)
+	}
+
+	if a := diffLine(it.AnswerDiff); a != "" {
+		if len(lines) > 0 {
+			a = "**A:** " + a
+		}
+
+		lines = append(lines, a)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func diffLine(parts []DiffPart) string {
+	changed := false
+
+	var b strings.Builder
+
+	for _, p := range parts {
+		text := markdownEscaper.Replace(p.Text)
+		lead := text[:len(text)-len(strings.TrimLeft(text, " "))]
+		trail := text[len(strings.TrimRight(text, " ")):]
+		core := strings.TrimSpace(text)
+
+		switch {
+		case core == "":
+			b.WriteString(text)
+		case p.Op == "-":
+			changed = true
+
+			b.WriteString(lead + "~~" + core + "~~" + trail)
+		case p.Op == "+":
+			changed = true
+
+			b.WriteString(lead + "__" + core + "__" + trail)
+		default:
+			b.WriteString(text)
+		}
+	}
+
+	if !changed {
+		return ""
+	}
+
+	return b.String()
+}
+
+// markdownEscaper keeps the marks of Discord markdown in a text as text.
+var markdownEscaper = strings.NewReplacer(
+	`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "`", "\\`", "|", `\|`, ">", `\>`,
+)
 
 // cut shortens s to at most n bytes on a rune boundary, with an ellipsis.
 func cut(s string, n int) string {

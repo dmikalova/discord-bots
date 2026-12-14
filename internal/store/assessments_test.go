@@ -49,12 +49,15 @@ func TestAssessmentsStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := s.SavePost(ctx, "g1", Post{RulingID: "r1", ThreadID: "t1", Open: false}); err != nil {
+	if err := s.SavePost(ctx, "g1", Post{
+		RulingID: "r1", ThreadID: "t1", Open: false, Revision: 2, Digest: "d2",
+	}); err != nil {
 		t.Fatal(err)
 	}
 
 	posts, err := s.Posts(ctx, "g1")
-	if err != nil || len(posts) != 1 || posts["r1"].Open || posts["r1"].ThreadID != "t1" {
+	if err != nil || len(posts) != 1 || posts["r1"].Open || posts["r1"].ThreadID != "t1" ||
+		posts["r1"].Revision != 2 || posts["r1"].Digest != "d2" {
 		t.Fatalf("posts = %v, %v", posts, err)
 	}
 }
