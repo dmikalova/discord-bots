@@ -58,13 +58,24 @@ func (fakeGallery) Search(_ context.Context, q string, _ int) (*gallery.Result, 
 		return &gallery.Result{Total: 2, IDs: []string{"anger-brobnar", "gone"}}, nil
 	case "hose:dis":
 		return nil, &decks.ErrQuery{Message: "unknown field hose"}
+	case "type:creature":
+		return &gallery.Result{Total: 1234, IDs: []string{"anger-brobnar"}}, nil
+	case `name:anger house:brobnar text:"steal 1" power>=3`:
+		return &gallery.Result{Total: 1, IDs: []string{"anger-brobnar"}}, nil
 	}
 
 	return &gallery.Result{}, nil
 }
 
 func (fakeGallery) Fields(context.Context) ([]decks.Field, error) {
-	return []decks.Field{{Name: "type"}, {Name: "house"}}, nil
+	return []decks.Field{
+		{Name: "type"},
+		{
+			Name:   "house",
+			Values: []string{"brobnar", "dis"},
+			Labels: map[string]string{"dis": "Dis"},
+		},
+	}, nil
 }
 
 type fakeSettings struct{ m map[string]store.Settings }
@@ -322,5 +333,72 @@ func TestHelpNamesEveryCommand(t *testing.T) {
 		if !strings.Contains(HelpText, "`/"+c.Name) {
 			t.Errorf("/help does not name /%s", c.Name)
 		}
+	}
+}
+
+func TestCardFields(t *testing.T) {
+	cases := []struct {
+		opts map[string]string
+		want string
+	}{
+		{map[string]string{"name": "anger"}, ""},
+		{map[string]string{"name": "type:action"}, "type:action"},
+		{map[string]string{"house": "mars", "type": "action"}, "house:mars type:action"},
+		{
+			map[string]string{"name": "Anger", "trait": "human", "power": "5", "armor": ">=1"},
+			"name:Anger trait:human power:5 armor>=1",
+		},
+		{map[string]string{"text": `steal "1"`, "query": "-is:mv"}, `text:"steal 1" -is:mv`},
+	}
+
+	for _, tc := range cases {
+		if got := cardQuery(tc.opts); got != tc.want {
+			t.Errorf("cardQuery(%v) = %q, want %q", tc.opts, got, tc.want)
+		}
+	}
+}
+
+func TestCardFieldAnswers(t *testing.T) {
+	h, priv, _ := setup(t)
+
+	body := `{"type":2,"guild_id":"g","data":{"name":"card","options":[` +
+		`{"name":"name","type":3,"value":"anger"},{"name":"house","type":3,"value":"brobnar"},` +
+		`{"name":"text","type":3,"value":"steal 1"},{"name":"power","type":3,"value":">=3"}]}}`
+
+	resp := post(t, h, priv, body)
+	if !strings.Contains(resp.Data.Content, "1 card matches") ||
+		len(resp.Data.Embeds) != 1 || resp.Data.Embeds[0].Title != "Anger" {
+		t.Fatalf("one match: resp = %+v", resp.Data)
+	}
+
+	body = `{"type":2,"guild_id":"g","data":{"name":"card","options":[` +
+		`{"name":"type","type":3,"value":"action"}]}}`
+
+	resp = post(t, h, priv, body)
+	if len(resp.Data.Embeds) != 1 || resp.Data.Embeds[0].Image == nil ||
+		resp.Data.Embeds[0].Image.URL != gallery.GridURL("type:action") ||
+		resp.Data.Embeds[0].Description != "Anger" {
+		t.Fatalf("grid: resp = %+v", resp.Data.Embeds)
+	}
+
+	body = `{"type":2,"guild_id":"g","data":{"name":"card","options":[` +
+		`{"name":"type","type":3,"value":"creature"}]}}`
+
+	resp = post(t, h, priv, body)
+	if len(resp.Data.Embeds) != 1 || resp.Data.Embeds[0].Description != "Anger · and 1,233 more" {
+		t.Fatalf("more: resp = %+v", resp.Data.Embeds[0])
+	}
+
+	body = `{"type":2,"guild_id":"g","data":{"name":"card","options":[]}}`
+	if resp = post(t, h, priv, body); resp.Data.Flags != discordgo.MessageFlagsEphemeral {
+		t.Fatalf("no options: resp = %+v", resp.Data)
+	}
+
+	body = `{"type":4,"data":{"name":"card","options":[{"name":"house","type":3,"value":"di","focused":true}]}}`
+
+	resp = post(t, h, priv, body)
+	if len(resp.Data.Choices) != 1 || resp.Data.Choices[0].Name != "Dis (dis)" ||
+		resp.Data.Choices[0].Value != "dis" {
+		t.Fatalf("house choices = %+v", resp.Data.Choices)
 	}
 }

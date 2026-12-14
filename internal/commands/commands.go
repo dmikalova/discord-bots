@@ -23,6 +23,46 @@ const (
 	OptBrackets = "brackets"
 )
 
+// CardField is a /card option for one field of the gallery query
+// language. Its name is the name of the field.
+type CardField struct {
+	Name, Description string
+	// Values gets the values of the field as autocomplete choices.
+	Values bool
+	// Number takes a number or a comparison, such as 5 or >=5.
+	Number bool
+}
+
+// CardFields are the field options of /card, in the order of the form.
+var CardFields = []CardField{
+	{Name: "house", Description: "A house, such as mars", Values: true},
+	{Name: "type", Description: "A card type, such as action", Values: true},
+	{Name: "set", Description: "A set, such as mm", Values: true},
+	{Name: "rarity", Description: "A rarity, such as rare", Values: true},
+	{Name: "trait", Description: "A trait, such as human", Values: true},
+	{Name: "keyword", Description: "A keyword, such as elusive", Values: true},
+	{Name: "text", Description: "Words in the card text, such as steal 1"},
+	{Name: "power", Description: "A power, such as 5 or >=5", Number: true},
+	{Name: "armor", Description: "An armor value, such as 2 or >=1", Number: true},
+	{Name: "aember", Description: "The Æmber bonus, such as 1 or >=2", Number: true},
+}
+
+// cardFieldOptions returns the options of CardFields.
+func cardFieldOptions() []*discordgo.ApplicationCommandOption {
+	out := make([]*discordgo.ApplicationCommandOption, 0, len(CardFields))
+
+	for _, f := range CardFields {
+		out = append(out, &discordgo.ApplicationCommandOption{
+			Type:         discordgo.ApplicationCommandOptionString,
+			Name:         f.Name,
+			Description:  f.Description,
+			Autocomplete: f.Values,
+		})
+	}
+
+	return out
+}
+
 // manageServer limits /settings to the members who may manage the server.
 // A server admin can change it in the server's Integrations settings.
 var manageServer = int64(discordgo.PermissionManageGuild)
@@ -34,14 +74,13 @@ func KeyForge() []*discordgo.ApplicationCommand {
 	return []*discordgo.ApplicationCommand{
 		{
 			Name:        Card,
-			Description: "Show a KeyForge card",
+			Description: "Show a KeyForge card, or the cards that match the options",
 			Contexts:    &guildOnly,
-			Options: []*discordgo.ApplicationCommandOption{
+			Options: append([]*discordgo.ApplicationCommandOption{
 				{
 					Type:         discordgo.ApplicationCommandOptionString,
 					Name:         OptName,
 					Description:  "A card name, or a gallery query such as house:mars type:action",
-					Required:     true,
 					Autocomplete: true,
 				},
 				{
@@ -50,7 +89,13 @@ func KeyForge() []*discordgo.ApplicationCommand {
 					Description:  "The language of the card image",
 					Autocomplete: true,
 				},
-			},
+				{
+					Type:         discordgo.ApplicationCommandOptionString,
+					Name:         OptQuery,
+					Description:  "More of a gallery query, such as -is:mv or sort:power",
+					Autocomplete: true,
+				},
+			}, cardFieldOptions()...),
 		},
 		{
 			Name:        Deck,

@@ -155,49 +155,8 @@ func (h *Handler) autocomplete(
 	var choices []*discordgo.ApplicationCommandOptionChoice
 
 	for _, o := range data.Options {
-		if !o.Focused {
-			continue
-		}
-
-		typed := o.StringValue()
-
-		switch o.Name {
-		case commands.OptName:
-			if gallery.IsQuery(typed) && h.Gallery != nil {
-				for _, c := range h.queryChoices(ctx, h.Gallery, typed) {
-					choices = append(
-						choices,
-						&discordgo.ApplicationCommandOptionChoice{Name: c.Name, Value: c.Value},
-					)
-				}
-
-				break
-			}
-
-			for _, c := range h.Cards.Current().Search(typed, maxChoices) {
-				choices = append(
-					choices,
-					&discordgo.ApplicationCommandOptionChoice{Name: c.Title, Value: c.Title},
-				)
-			}
-		case commands.OptQuery:
-			for _, c := range h.queryChoices(ctx, h.Decks, typed) {
-				choices = append(
-					choices,
-					&discordgo.ApplicationCommandOptionChoice{Name: c.Name, Value: c.Value},
-				)
-			}
-		case commands.OptLanguage:
-			for _, code := range h.Cards.Languages() {
-				name := LanguageName(code)
-				if typed == "" ||
-					strings.Contains(strings.ToLower(name+" "+code), strings.ToLower(typed)) {
-					choices = append(
-						choices,
-						&discordgo.ApplicationCommandOptionChoice{Name: name, Value: code},
-					)
-				}
-			}
+		if o.Focused {
+			choices = append(choices, h.optionChoices(ctx, data.Name, o.Name, o.StringValue())...)
 		}
 	}
 
@@ -205,6 +164,65 @@ func (h *Handler) autocomplete(
 		Type: discordgo.InteractionApplicationCommandAutocompleteResult,
 		Data: &discordgo.InteractionResponseData{Choices: choices[:min(maxChoices, len(choices))]},
 	}
+}
+
+// optionChoices suggests the values of one option of a command as the
+// member types it.
+func (h *Handler) optionChoices(
+	ctx context.Context,
+	command, option, typed string,
+) []*discordgo.ApplicationCommandOptionChoice {
+	switch option {
+	case commands.OptName:
+		if gallery.IsQuery(typed) && h.Gallery != nil {
+			return discordChoices(h.queryChoices(ctx, h.Gallery, typed))
+		}
+
+		var out []*discordgo.ApplicationCommandOptionChoice
+		for _, c := range h.Cards.Current().Search(typed, maxChoices) {
+			out = append(
+				out,
+				&discordgo.ApplicationCommandOptionChoice{Name: c.Title, Value: c.Title},
+			)
+		}
+
+		return out
+	case commands.OptQuery:
+		var src fieldSource = h.Decks
+		if command == commands.Card {
+			src = h.Gallery
+		}
+
+		return discordChoices(h.queryChoices(ctx, src, typed))
+	case commands.OptLanguage:
+		var out []*discordgo.ApplicationCommandOptionChoice
+
+		for _, code := range h.Cards.Languages() {
+			name := LanguageName(code)
+			if typed == "" ||
+				strings.Contains(strings.ToLower(name+" "+code), strings.ToLower(typed)) {
+				out = append(
+					out,
+					&discordgo.ApplicationCommandOptionChoice{Name: name, Value: code},
+				)
+			}
+		}
+
+		return out
+	}
+
+	return discordChoices(h.fieldChoices(ctx, option, typed))
+}
+
+// discordChoices turns suggestions into autocomplete choices.
+func discordChoices(cs []decks.Choice) []*discordgo.ApplicationCommandOptionChoice {
+	out := make([]*discordgo.ApplicationCommandOptionChoice, 0, len(cs))
+
+	for _, c := range cs {
+		out = append(out, &discordgo.ApplicationCommandOptionChoice{Name: c.Name, Value: c.Value})
+	}
+
+	return out
 }
 
 func (h *Handler) card(
@@ -232,8 +250,12 @@ func (h *Handler) card(
 
 	loc := h.Cards.Localized(ctx, lang)
 
-	if gallery.IsQuery(name) && h.Gallery != nil {
-		return h.cardQuery(ctx, snap, loc, name)
+	if q := cardQuery(opts); q != "" && h.Gallery != nil {
+		return h.cardSearch(ctx, snap, loc, q)
+	}
+
+	if name == "" {
+		return private("Give a card name, or pick an option such as house or type.")
 	}
 
 	c, ok := snap.Find(name)
@@ -245,53 +267,6 @@ func (h *Handler) card(
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Embeds:          []*discordgo.MessageEmbed{cards.Embed(snap, c, loc)},
-			AllowedMentions: &discordgo.MessageAllowedMentions{},
-		},
-	}
-}
-
-// cardQuery runs a gallery query and shows its first cards, with the number
-// of matches and a link to the gallery search.
-func (h *Handler) cardQuery(
-	ctx context.Context,
-	snap *cards.Snapshot,
-	loc *card.Localized,
-	q string,
-) *discordgo.InteractionResponse {
-	ctx, cancel := context.WithTimeout(ctx, deckBudget)
-	defer cancel()
-
-	r, err := h.Gallery.Search(ctx, q, maxDecks)
-
-	var bad *decks.ErrQuery
-
-	switch {
-	case errors.As(err, &bad):
-		return private(fmt.Sprintf("The card query is not valid: %s", bad.Message))
-	case err != nil:
-		h.Log.Warn("search the cards", "error", err)
-
-		return private("The card search did not answer in time. See the results at " +
-			gallery.SearchURL(q))
-	case r.Total == 0:
-		return private(fmt.Sprintf("No card matches `%s`.", q))
-	}
-
-	var embeds []*discordgo.MessageEmbed
-
-	for _, id := range r.IDs {
-		if c, ok := snap.ByID(id); ok {
-			embeds = append(embeds, cards.Embed(snap, c, loc))
-		}
-	}
-
-	return &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: fmt.Sprintf("%s %s `%s` · <%s>",
-				humanize(r.Total), plural(r.Total, "card matches", "cards match"), q,
-				gallery.SearchURL(q)),
-			Embeds:          embeds,
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
 	}
@@ -458,8 +433,9 @@ func options(data discordgo.ApplicationCommandInteractionData) map[string]string
 const HelpText = "**KF Cards** shows KeyForge cards and decks from " +
 	"keyforge.cards.\n\n" +
 	"- `/card <name>` shows a card. Pick a `language` to see the card in " +
-	"another language. Type a gallery query instead, such as " +
-	"`house:mars type:action`, to see the first 3 cards that match.\n" +
+	"another language. Pick options such as `house`, `type`, `trait` or " +
+	"`power` instead, or type a gallery query such as `house:mars type:action`, " +
+	"to see the first 16 cards that match in a grid.\n" +
 	"- `[card name]` in a message shows that card. Put up to 10 names in " +
 	"one message. The name can be the start of a card title.\n" +
 	"- `/deck <query>` searches decks.keyforge.cards and shows the first 3 " +

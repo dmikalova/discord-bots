@@ -74,6 +74,12 @@ func SearchURL(q string) string {
 	return Site + "/?q=" + url.QueryEscape(q)
 }
 
+// GridURL returns the gallery image of the first 16 cards of a query, in
+// rows of 4.
+func GridURL(q string) string {
+	return Site + "/grid.jpg?q=" + url.QueryEscape(q)
+}
+
 // IsQuery reports whether the text of /card is a query and not a card
 // name: it has a field, a comparison, parentheses or a leading "-".
 func IsQuery(s string) bool {

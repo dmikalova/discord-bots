@@ -71,7 +71,9 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 - **A query goes to its site.** A `/card` query calls `/api/cards` of the
   gallery, and `/deck` calls `/api/search` of the decks site. Both sites
   serve their fields at `/api/complete`. Never evaluate a query in the bot,
-  so the bot and the site always give the same results.
+  so the bot and the site always give the same results. The `/card` field
+  options only build the query text (`cardQuery`), and the grid image comes
+  from the gallery `/grid.jpg`.
 - **Decks come from the decks API.** `/deck` and `d[deck name]` call
   `/api/search` on decks.keyforge.cards. `/deck` waits at most 2.3 s, then
   sends the search link. `d[]` is at most 3 searches in one message, so chat
