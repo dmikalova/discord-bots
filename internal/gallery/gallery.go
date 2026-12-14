@@ -74,8 +74,8 @@ func SearchURL(q string) string {
 	return Site + "/?q=" + url.QueryEscape(q)
 }
 
-// GridURL returns the gallery image of the first 16 cards of a query, in
-// rows of 4.
+// GridURL returns the gallery image of the first 18 cards of a query, in
+// rows of 6.
 func GridURL(q string) string {
 	return Site + "/grid.jpg?q=" + url.QueryEscape(q)
 }

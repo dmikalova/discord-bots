@@ -17,7 +17,7 @@ import (
 
 // gridCards is the number of card names in the answer to a /card query. The
 // gallery grid image shows the same first cards.
-const gridCards = 16
+const gridCards = 18
 
 // cardQuery returns the gallery query of the /card options, or "" when the
 // options name one card: a name that is not a query and no other field.

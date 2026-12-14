@@ -435,7 +435,7 @@ const HelpText = "**KF Cards** shows KeyForge cards and decks from " +
 	"- `/card <name>` shows a card. Pick a `language` to see the card in " +
 	"another language. Pick options such as `house`, `type`, `trait` or " +
 	"`power` instead, or type a gallery query such as `house:mars type:action`, " +
-	"to see the first 16 cards that match in a grid.\n" +
+	"to see the first 18 cards that match in a grid.\n" +
 	"- `[card name]` in a message shows that card. Put up to 10 names in " +
 	"one message. The name can be the start of a card title.\n" +
 	"- `/deck <query>` searches decks.keyforge.cards and shows the first 3 " +

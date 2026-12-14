@@ -7,7 +7,7 @@ instance serve every bot.
   image and link to its page on gallery.keyforge.cards. `/card` also has
   options for the gallery fields (house, type, set, rarity, trait, keyword,
   text, power, armor, æmber) and a free query. For several matches it shows
-  the card names and the gallery `/grid.jpg` image of the first 16 cards. Server admins use
+  the card names and the gallery `/grid.jpg` image of the first 18 cards. Server admins use
   `/settings` to turn the brackets off or to set the card language.
   `/deck <query>` and `d[deck name]` in a message show decks from
   decks.keyforge.cards. The `/deck` autocomplete suggests the fields of the
