@@ -6,7 +6,9 @@
 // minute the bot posts its servers to the learn bot API, and gets back the
 // servers that are on and the waiting rulings. Each server keeps at most
 // MaxOpen open posts. A post closes when its ruling stops waiting, and opens
-// again if the ruling waits again. The verdicts stay on the learn site.
+// again if the ruling waits again. A judge or an editor gives a verdict on
+// the learn site, or with a reaction to the first message of a post: see
+// React.
 package assessments
 
 import (
@@ -91,6 +93,7 @@ type DiffPart struct {
 // Store is the part of the bot store that the poster uses.
 type Store interface {
 	Posts(ctx context.Context, guildID string) (map[string]store.Post, error)
+	PostByThread(ctx context.Context, threadID string) (string, store.Post, error)
 	SavePost(ctx context.Context, guildID string, p store.Post) error
 }
 
@@ -124,12 +127,23 @@ type Discord interface {
 		options ...discordgo.RequestOption,
 	) (*discordgo.Message, error)
 	ChannelMessagePin(channelID, messageID string, options ...discordgo.RequestOption) error
+	MessageReactionAdd(
+		channelID, messageID, emojiID string,
+		options ...discordgo.RequestOption,
+	) error
+	MessageReactionRemove(
+		channelID, messageID, emojiID, userID string,
+		options ...discordgo.RequestOption,
+	) error
 }
 
 // Poster keeps the forum posts in step with the waiting rulings.
 type Poster struct {
 	// URL is the learn bot API. Empty is DefaultURL.
 	URL string
+	// VerdictURL is the learn bot API of the verdicts. Empty is
+	// DefaultVerdictURL.
+	VerdictURL string
 	// Secret is the bearer secret of the learn bot API.
 	Secret  string
 	HTTP    *http.Client
@@ -338,9 +352,11 @@ func (p *Poster) create(ctx context.Context, guildID, forum string, it Item) err
 		return fmt.Errorf("start a post: %w", err)
 	}
 
+	p.react(th.ID, "", it.Step)
+
 	return p.Store.SavePost(ctx, guildID, store.Post{
 		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision, Digest: Digest(it),
-		Pinned: p.pin(th.ID),
+		Pinned: p.pin(th.ID), Step: it.Step,
 	})
 }
 
@@ -362,8 +378,13 @@ func (p *Poster) pin(threadID string) bool {
 // notes a new revision of the ruling in the post.
 func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, it Item) error {
 	d := Digest(it)
-	if post.Digest == d && post.Revision == it.Revision && post.Pinned {
+	if post.Digest == d && post.Revision == it.Revision && post.Pinned && post.Step == it.Step {
 		return nil
+	}
+
+	if post.Step != it.Step {
+		p.react(post.ThreadID, post.Step, it.Step)
+		post.Step = it.Step
 	}
 
 	if !post.Pinned {
@@ -473,24 +494,23 @@ func Title(it Item) string {
 	return cut(name, maxTitle)
 }
 
-// Body is the first message of a post: the step, the ruling text and the
-// link to the review.
+// Body is the first message of a post: the step, why the ruling is in the
+// review, the changes, the ruling text as a quote, the link to the review
+// and the reactions that give a verdict.
 func Body(it Item) string {
-	step := fmt.Sprintf("Waits for judge approval %d of %d.", it.Approvals+1, it.Needed)
-	if it.Step == "editor" {
-		step = "Waits for an editor to publish it."
+	head := fmt.Sprintf("Waits for judge approval %d of %d.", it.Approvals+1, it.Needed)
+	if it.Step == stepEditor {
+		head = "Waits for an editor to publish it."
 	}
 
-	link := "\n\nGive your verdict on the review page: <" + it.URL + ">"
-
 	if it.Why != "" {
-		step += "\n" + it.Why
+		head += "\n" + it.Why
 	}
 
 	if it.OriginTitle != "" {
-		step += "\nSource: " + it.OriginTitle
+		head += "\nSource: " + it.OriginTitle
 		if it.OriginURL != "" {
-			step += " <" + it.OriginURL + ">"
+			head += " <" + it.OriginURL + ">"
 		}
 	}
 
@@ -499,11 +519,25 @@ func Body(it Item) string {
 		text = "**Q:** " + it.Question + "\n**A:** " + it.Answer
 	}
 
+	text = quote(text)
+
 	if d := diffText(it); d != "" {
 		text = "**What changes**\n" + d + "\n\n**New text**\n" + text
 	}
 
-	return cut(step+"\n\n"+text, maxMessage-len(link)) + link
+	tail := "\n\nReview page: <" + it.URL + ">\n" + reactionHelp(it.Step)
+
+	return cut(head+"\n\n"+text, maxMessage-len(tail)) + tail
+}
+
+// quote makes each line of s a Discord block quote line.
+func quote(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = "> " + l
+	}
+
+	return strings.Join(lines, "\n")
 }
 
 // Revised is the note of a new revision in a post.

@@ -124,6 +124,8 @@ func keyForge(d Deps) Bot {
 				Log:     d.Log.With("bot", "keyforge", "part", "assessments"),
 			}
 
+			gw.Reactions = p.React
+
 			g, gctx := errgroup.WithContext(ctx)
 			g.Go(func() error { return gw.Run(gctx, token) })
 			g.Go(func() error { return p.Run(gctx) })

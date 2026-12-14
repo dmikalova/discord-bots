@@ -108,6 +108,14 @@ table "assessment_posts" {
     default = false
   }
 
+  // The review step that the reactions of the bot show: judge or editor.
+  // Empty before the bot reacted.
+  column "step" {
+    type    = text
+    null    = false
+    default = ""
+  }
+
   // The hash of the title and the first message of the post. A change of
   // either edits the post.
   column "digest" {
@@ -130,5 +138,11 @@ table "assessment_posts" {
 
   primary_key {
     columns = [column.guild_id, column.ruling_id]
+  }
+
+  // A reaction finds its post by the thread.
+  index "assessment_posts_thread" {
+    unique  = true
+    columns = [column.thread_id]
   }
 }

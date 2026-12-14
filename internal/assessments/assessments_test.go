@@ -29,6 +29,18 @@ func (f *fakeStore) Posts(_ context.Context, g string) (map[string]store.Post, e
 	return out, nil
 }
 
+func (f *fakeStore) PostByThread(_ context.Context, th string) (string, store.Post, error) {
+	for g, posts := range f.posts {
+		for _, p := range posts {
+			if p.ThreadID == th {
+				return g, p, nil
+			}
+		}
+	}
+
+	return "", store.Post{}, store.ErrNoPost
+}
+
 func (f *fakeStore) SavePost(_ context.Context, g string, p store.Post) error {
 	if f.posts[g] == nil {
 		f.posts[g] = map[string]store.Post{}
@@ -51,6 +63,23 @@ type fakeDiscord struct {
 	pins   []string
 	// noPin fails each pin, as a bot without the Pin Messages permission.
 	noPin bool
+	// reacts records each reaction change as "+thread emoji" or
+	// "-thread emoji user".
+	reacts []string
+}
+
+func (f *fakeDiscord) MessageReactionAdd(ch, _, e string, _ ...discordgo.RequestOption) error {
+	f.reacts = append(f.reacts, "+"+ch+" "+e)
+
+	return nil
+}
+
+func (f *fakeDiscord) MessageReactionRemove(
+	ch, _, e, user string, _ ...discordgo.RequestOption,
+) error {
+	f.reacts = append(f.reacts, "-"+ch+" "+e+" "+user)
+
+	return nil
 }
 
 func (f *fakeDiscord) ChannelMessageEditComplex(
@@ -349,8 +378,8 @@ func TestTitleAndBody(t *testing.T) {
 		t.Errorf("title %q", got)
 	}
 
-	if got := Body(it); got != "Waits for an editor to publish it.\n\n**Q:** Q?\n**A:** A.\n\n"+
-		"Give your verdict on the review page: <https://x/1>" {
+	if got := Body(it); got != "Waits for an editor to publish it.\n\n> **Q:** Q?\n> **A:** A.\n\n"+
+		"Review page: <https://x/1>\n-# React 🏁 to publish as an editor, ❌ to ask for changes." {
 		t.Errorf("body %q", got)
 	}
 
@@ -359,8 +388,8 @@ func TestTitleAndBody(t *testing.T) {
 	it.OriginTitle, it.OriginURL = "Bad Penny Press: Issue #9", "https://x/9"
 
 	if got := Body(it); got != "Waits for judge approval 2 of 2.\nNew ruling proposal.\n"+
-		"Source: Bad Penny Press: Issue #9 <https://x/9>\n\n**Q:** Q?\n**A:** A.\n\n"+
-		"Give your verdict on the review page: <https://x/1>" {
+		"Source: Bad Penny Press: Issue #9 <https://x/9>\n\n> **Q:** Q?\n> **A:** A.\n\n"+
+		"Review page: <https://x/1>\n-# React ✅ to approve as a judge, ❌ to ask for changes." {
 		t.Errorf("body with a source %q", got)
 	}
 
@@ -375,7 +404,7 @@ func TestTitleAndBody(t *testing.T) {
 	}
 
 	if got := Body(edit); !strings.Contains(got, "**What changes**\nA ~~\\*a\\*~~ __b.__\n\n"+
-		"**New text**\n**Q:** Q?\n**A:** A b.") {
+		"**New text**\n> **Q:** Q?\n> **A:** A b.") {
 		t.Errorf("edit body %q", got)
 	}
 
@@ -395,7 +424,7 @@ func TestTitleAndBody(t *testing.T) {
 	if b := Body(
 		long,
 	); len(b) > maxMessage || !utf8.ValidString(b) ||
-		!strings.HasSuffix(b, "<https://x/2>") {
+		!strings.Contains(b, "<https://x/2>") || !strings.HasSuffix(b, "to ask for changes.") {
 		t.Errorf("long body: %d bytes", len(b))
 	}
 

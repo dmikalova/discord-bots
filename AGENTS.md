@@ -72,8 +72,13 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   servers that are on and the waiting rulings. It posts at most 10 waiting
   rulings in the forum named `assessments` of each server that is on, and
   closes a post when its ruling stops waiting. Without the secret the posts
-  are off. The verdicts stay on learn. The `assessment_guilds` table is not
-  used; drop it by hand with `mage db:apply`.
+  are off. The `assessment_guilds` table is not used; drop it by hand with
+  `mage db:apply`.
+- **Verdicts from reactions go to learn.** A reaction to the first message
+  of an open post (✅ judge, 🏁 editor, ❌ changes) goes to `POST
+  /api/bot/verdict` of learn. Learn finds the login user of the Discord
+  account and checks the role. The bot removes a refused reaction. The bot
+  needs Pin Messages and Manage Messages in the forum.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments
   tables. Without the variable it skips.
