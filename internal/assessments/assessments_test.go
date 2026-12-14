@@ -253,6 +253,16 @@ func TestTitleAndBody(t *testing.T) {
 		t.Errorf("body %q", got)
 	}
 
+	it.Step, it.Needed, it.Approvals = "judge", 2, 1
+	it.Why = "New ruling proposal."
+	it.OriginTitle, it.OriginURL = "Bad Penny Press: Issue #9", "https://x/9"
+
+	if got := Body(it); got != "Waits for judge approval 2 of 2.\nNew ruling proposal.\n"+
+		"Source: Bad Penny Press: Issue #9 <https://x/9>\n\n**Q:** Q?\n**A:** A.\n\n"+
+		"Give your verdict on the review page: <https://x/1>" {
+		t.Errorf("body with a source %q", got)
+	}
+
 	long := Item{
 		Kind:   "commentary",
 		Needed: 2,

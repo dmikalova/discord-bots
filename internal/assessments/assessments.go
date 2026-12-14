@@ -64,6 +64,12 @@ type Item struct {
 	Answer    string   `json:"answer"`
 	Cards     []string `json:"cards"`
 	URL       string   `json:"url"`
+	// Why says how the newest revision came to be.
+	Why string `json:"why"`
+	// OriginTitle and OriginURL name the source text that a proposal
+	// rewrites.
+	OriginTitle string `json:"origin_title"`
+	OriginURL   string `json:"origin_url"`
 }
 
 // Store is the part of the bot store that the poster uses.
@@ -376,6 +382,17 @@ func Body(it Item) string {
 	}
 
 	link := "\n\nGive your verdict on the review page: <" + it.URL + ">"
+
+	if it.Why != "" {
+		step += "\n" + it.Why
+	}
+
+	if it.OriginTitle != "" {
+		step += "\nSource: " + it.OriginTitle
+		if it.OriginURL != "" {
+			step += " <" + it.OriginURL + ">"
+		}
+	}
 
 	text := it.Answer
 	if it.Question != "" {
