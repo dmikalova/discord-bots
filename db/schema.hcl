@@ -100,6 +100,14 @@ table "assessment_posts" {
     default = 0
   }
 
+  // True once the first message of the post is pinned. The bot tries the
+  // pin again on each run until it works.
+  column "pinned" {
+    type    = boolean
+    null    = false
+    default = false
+  }
+
   // The hash of the title and the first message of the post. A change of
   // either edits the post.
   column "digest" {

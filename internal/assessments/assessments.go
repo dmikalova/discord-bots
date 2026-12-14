@@ -338,29 +338,36 @@ func (p *Poster) create(ctx context.Context, guildID, forum string, it Item) err
 		return fmt.Errorf("start a post: %w", err)
 	}
 
-	p.pin(th.ID)
-
 	return p.Store.SavePost(ctx, guildID, store.Post{
 		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision, Digest: Digest(it),
+		Pinned: p.pin(th.ID),
 	})
 }
 
 // pin pins the first message of a post, so that it is easy to find after a
 // long discussion. The ID of the first message of a forum post is the post
 // ID. A pin needs the Pin Messages permission: without it the post stays
-// unpinned.
-func (p *Poster) pin(threadID string) {
+// unpinned until a later run. It reports whether the pin worked.
+func (p *Poster) pin(threadID string) bool {
 	if err := p.Discord.ChannelMessagePin(threadID, threadID); err != nil {
 		p.Log.Warn("pin the first message of a post", "thread", threadID, "error", err)
+
+		return false
 	}
+
+	return true
 }
 
 // refresh edits an open post when its title or first message changed, and
 // notes a new revision of the ruling in the post.
 func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, it Item) error {
 	d := Digest(it)
-	if post.Digest == d && post.Revision == it.Revision {
+	if post.Digest == d && post.Revision == it.Revision && post.Pinned {
 		return nil
+	}
+
+	if !post.Pinned {
+		post.Pinned = p.pin(post.ThreadID)
 	}
 
 	oldTitle, oldBody, _ := strings.Cut(post.Digest, ":")
@@ -385,11 +392,8 @@ func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, i
 		}
 	}
 
-	switch {
-	case post.Revision == 0:
-		// A post from before the bot kept the revision has no pin yet.
-		p.pin(post.ThreadID)
-	case post.Revision != it.Revision:
+	// A post from before the bot kept the revision gets no revision note.
+	if post.Revision != 0 && post.Revision != it.Revision {
 		_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
 			Content:         Revised(it),
 			AllowedMentions: noMentions(),

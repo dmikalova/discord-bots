@@ -49,6 +49,8 @@ type fakeDiscord struct {
 	// bodies records each edit of a first message, pins each pin.
 	bodies []string
 	pins   []string
+	// noPin fails each pin, as a bot without the Pin Messages permission.
+	noPin bool
 }
 
 func (f *fakeDiscord) ChannelMessageEditComplex(
@@ -64,6 +66,10 @@ func (f *fakeDiscord) ChannelMessageEditComplex(
 }
 
 func (f *fakeDiscord) ChannelMessagePin(ch, id string, _ ...discordgo.RequestOption) error {
+	if f.noPin {
+		return fmt.Errorf("missing permissions")
+	}
+
 	f.pins = append(f.pins, ch+"/"+id)
 
 	return nil
@@ -286,7 +292,7 @@ func TestPosterOnce(t *testing.T) {
 	// A post from before the bot kept the revision gets its pin and its new
 	// text, with no revision note.
 	old := st.posts["g1"]["r02"]
-	old.Revision, old.Digest = 0, ""
+	old.Revision, old.Digest, old.Pinned = 0, "", false
 	st.posts["g1"]["r02"] = old
 	dc.edits, dc.sent, dc.bodies, dc.pins = nil, nil, nil, nil
 
@@ -297,6 +303,29 @@ func TestPosterOnce(t *testing.T) {
 	if len(dc.pins) != 1 || dc.pins[0] != "t3/t3" || len(dc.sent) != 0 || len(dc.edits) != 1 ||
 		len(dc.bodies) != 1 {
 		t.Fatalf("old post: pins %v sent %v edits %v", dc.pins, dc.sent, dc.edits)
+	}
+
+	// A failed pin waits for a later run.
+	old = st.posts["g1"]["r03"]
+	old.Pinned = false
+	st.posts["g1"]["r03"] = old
+	dc.noPin, dc.pins, dc.bodies = true, nil, nil
+
+	if err := p.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if st.posts["g1"]["r03"].Pinned || len(dc.bodies) != 0 {
+		t.Fatalf("failed pin: post %+v bodies %v", st.posts["g1"]["r03"], dc.bodies)
+	}
+
+	dc.noPin = false
+	if err := p.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if !st.posts["g1"]["r03"].Pinned || len(dc.pins) != 1 || dc.pins[0] != "t4/t4" {
+		t.Fatalf("pin again: post %+v pins %v", st.posts["g1"]["r03"], dc.pins)
 	}
 
 	// A wrong secret is an error, and nothing changes.
