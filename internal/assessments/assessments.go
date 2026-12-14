@@ -1,13 +1,16 @@
 // Package assessments posts the rulings that wait for a review in the
 // "assessments" forum of each enabled Discord server.
 //
-// keyforge-learn owns the rulings and the review. The bot reads the waiting
-// rulings from the learn bot API once a minute. Each server keeps at most
+// keyforge-learn owns the rulings, the review and the switch of each
+// server: an admin turns a server on on the learn servers page. Once a
+// minute the bot posts its servers to the learn bot API, and gets back the
+// servers that are on and the waiting rulings. Each server keeps at most
 // MaxOpen open posts. A post closes when its ruling stops waiting, and opens
 // again if the ruling waits again. The verdicts stay on the learn site.
 package assessments
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +45,9 @@ const (
 	maxMessage = 2000
 	// archiveAfter is the auto-archive time of a post in minutes: one week.
 	archiveAfter = 10080
+	// maxGuilds is the most servers that one Discord request lists. The
+	// bot is in far fewer.
+	maxGuilds = 200
 	// maxBody bounds the learn answer.
 	maxBody = 8 << 20
 )
@@ -62,13 +68,18 @@ type Item struct {
 
 // Store is the part of the bot store that the poster uses.
 type Store interface {
-	AssessmentGuilds(ctx context.Context) ([]string, error)
 	Posts(ctx context.Context, guildID string) (map[string]store.Post, error)
 	SavePost(ctx context.Context, guildID string, p store.Post) error
 }
 
 // Discord is the part of a discordgo session that the poster uses.
 type Discord interface {
+	UserGuilds(
+		limit int,
+		beforeID, afterID string,
+		withCounts bool,
+		options ...discordgo.RequestOption,
+	) ([]*discordgo.UserGuild, error)
 	GuildChannels(guildID string, options ...discordgo.RequestOption) ([]*discordgo.Channel, error)
 	ForumThreadStartComplex(
 		channelID string,
@@ -120,12 +131,12 @@ func (p *Poster) Run(ctx context.Context) error {
 
 // Once brings the posts of every enabled server in step with the learn API.
 func (p *Poster) Once(ctx context.Context) error {
-	guilds, err := p.Store.AssessmentGuilds(ctx)
-	if err != nil || len(guilds) == 0 {
-		return err
+	mine, err := p.Discord.UserGuilds(maxGuilds, "", "", false)
+	if err != nil {
+		return fmt.Errorf("list the servers of the bot: %w", err)
 	}
 
-	items, err := p.fetch(ctx)
+	guilds, items, err := p.sync(ctx, mine)
 	if err != nil {
 		return err
 	}
@@ -141,18 +152,39 @@ func (p *Poster) Once(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (p *Poster) fetch(ctx context.Context) ([]Item, error) {
+// sync posts the servers of the bot to learn, and returns the servers with
+// the assessments on and the waiting rulings.
+func (p *Poster) sync(ctx context.Context, mine []*discordgo.UserGuild) ([]string, []Item, error) {
 	url := p.URL
 	if url == "" {
 		url = DefaultURL
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	type server struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+
+	report := struct {
+		Servers []server `json:"servers"`
+	}{Servers: make([]server, 0, len(mine))}
+
+	for _, g := range mine {
+		report.Servers = append(report.Servers, server{ID: g.ID, Name: g.Name})
+	}
+
+	body, err := json.Marshal(report)
 	if err != nil {
-		return nil, fmt.Errorf("make the learn request: %w", err)
+		return nil, nil, fmt.Errorf("write the server report: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, fmt.Errorf("make the learn request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+p.Secret)
+	req.Header.Set("Content-Type", "application/json")
 
 	c := p.HTTP
 	if c == nil {
@@ -161,28 +193,30 @@ func (p *Poster) fetch(ctx context.Context) ([]Item, error) {
 
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("read the learn API: %w", err)
+		return nil, nil, fmt.Errorf("read the learn API: %w", err)
 	}
+
 	var out struct {
-		Items []Item `json:"items"`
+		Servers []string `json:"servers"`
+		Items   []Item   `json:"items"`
 	}
 
 	// The learn API sends about 1 KB for each waiting ruling.
 	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&out)
 
 	if err := resp.Body.Close(); err != nil {
-		return nil, fmt.Errorf("close the learn answer: %w", err)
+		return nil, nil, fmt.Errorf("close the learn answer: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("read the learn API: status %d", resp.StatusCode)
+		return nil, nil, fmt.Errorf("read the learn API: status %d", resp.StatusCode)
 	}
 
 	if decodeErr != nil {
-		return nil, fmt.Errorf("parse the learn API: %w", decodeErr)
+		return nil, nil, fmt.Errorf("parse the learn API: %w", decodeErr)
 	}
 
-	return out.Items, nil
+	return out.Servers, out.Items, nil
 }
 
 // guild closes the posts of the rulings that stopped waiting, then opens

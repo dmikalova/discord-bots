@@ -86,19 +86,7 @@ type Handler struct {
 	Decks     Decks
 	Gallery   Gallery
 	Settings  Settings
-	// Assessments switches the assessments posts. Nil turns /assessments
-	// off.
-	Assessments Assessments
-	// Owners are the Discord user IDs that own the application. Only they
-	// may use /assessments.
-	Owners []string
-	Log    *slog.Logger
-}
-
-// Assessments is the part of the store that /assessments uses.
-type Assessments interface {
-	Assessments(ctx context.Context, guildID string) (bool, error)
-	SetAssessments(ctx context.Context, guildID string, on bool, by string) error
+	Log       *slog.Logger
 }
 
 // ServeHTTP checks the signature, then answers the interaction. Discord
@@ -154,8 +142,6 @@ func (h *Handler) answer(
 			return private(HelpText)
 		case commands.Settings:
 			return h.settings(ctx, in.GuildID, data)
-		case commands.Assessments:
-			return h.assessments(ctx, in, data)
 		}
 	}
 
@@ -429,53 +415,6 @@ func (h *Handler) settings(
 	)
 }
 
-// assessments turns the assessments posts of a server on or off. Only an
-// owner of the bot may, so each server is turned on on purpose.
-func (h *Handler) assessments(
-	ctx context.Context,
-	in *discordgo.Interaction,
-	data discordgo.ApplicationCommandInteractionData,
-) *discordgo.InteractionResponse {
-	user := ""
-	if in.Member != nil && in.Member.User != nil {
-		user = in.Member.User.ID
-	}
-
-	switch {
-	case in.GuildID == "":
-		return private("Use /assessments in a server.")
-	case h.Assessments == nil:
-		return private("The assessments are off for this bot.")
-	case user == "" || !slices.Contains(h.Owners, user):
-		return private("Only the owner of the bot can turn the assessments on or off.")
-	}
-
-	for _, o := range data.Options {
-		if o.Name != commands.OptOn {
-			continue
-		}
-
-		if err := h.Assessments.SetAssessments(ctx, in.GuildID, o.BoolValue(), user); err != nil {
-			h.Log.Warn("write the assessments switch", "error", err)
-			return private("I could not save the change. Try again later.")
-		}
-	}
-
-	on, err := h.Assessments.Assessments(ctx, in.GuildID)
-	if err != nil {
-		h.Log.Warn("read the assessments switch", "error", err)
-		return private("I could not read the setting. Try again later.")
-	}
-
-	if !on {
-		return private("Assessments: off. I post nothing in this server.")
-	}
-
-	return private("Assessments: on. Within a minute I post up to 10 rulings that wait for " +
-		"review in the forum channel named #assessments. Make that forum if it does not exist, " +
-		"and let me post in it.")
-}
-
 // options returns the string values of the options by name.
 func options(data discordgo.ApplicationCommandInteractionData) map[string]string {
 	out := map[string]string{}
@@ -508,9 +447,7 @@ const HelpText = "**KF Cards** shows KeyForge cards and decks from " +
 	"answer, for one hour.\n" +
 	"- `/settings` lets members who can manage the server turn `[card name]` " +
 	"and `d[deck name]` off or set the card language of the server.\n" +
-	"- `/help` shows this message.\n" +
-	"- `/assessments` is for the owner of the bot. It posts the rulings " +
-	"that wait for review in the #assessments forum of the server.\n\n" +
+	"- `/help` shows this message.\n\n" +
 	"More KeyForge tools: https://keyforge.cards"
 
 // private is a message that only the member who used the command sees.

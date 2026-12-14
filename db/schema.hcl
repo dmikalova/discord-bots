@@ -36,8 +36,8 @@ table "guild_settings" {
   }
 }
 
-// The Discord servers where the keyforge bot posts the rulings that wait
-// for a review. Only the bot owner turns a server on, with /assessments.
+// Not used: keyforge-learn keeps the servers with the assessments on. CI
+// refuses a dropped table, so drop it by hand with mage db:apply.
 table "assessment_guilds" {
   schema = schema.discord_bots
 

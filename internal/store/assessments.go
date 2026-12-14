@@ -14,58 +14,6 @@ type Post struct {
 	Open     bool
 }
 
-// AssessmentGuilds returns the servers where the bot posts the assessments.
-func (s *Store) AssessmentGuilds(ctx context.Context) ([]string, error) {
-	rows, err := s.db.Query(
-		ctx,
-		`SELECT guild_id FROM discord_bots.assessment_guilds ORDER BY guild_id`,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("read the assessment servers: %w", err)
-	}
-
-	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the assessment servers: %w", err)
-	}
-
-	return out, nil
-}
-
-// Assessments reports whether the bot posts the assessments in a server.
-func (s *Store) Assessments(ctx context.Context, guildID string) (bool, error) {
-	var on bool
-
-	err := s.db.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM discord_bots.assessment_guilds WHERE guild_id = $1)`,
-		guildID).Scan(&on)
-	if err != nil {
-		return false, fmt.Errorf("read the assessment server: %w", err)
-	}
-
-	return on, nil
-}
-
-// SetAssessments turns the assessments of a server on or off.
-func (s *Store) SetAssessments(ctx context.Context, guildID string, on bool, by string) error {
-	var err error
-
-	if on {
-		_, err = s.db.Exec(ctx,
-			`INSERT INTO discord_bots.assessment_guilds (guild_id, enabled_by) VALUES ($1, $2)
-			 ON CONFLICT (guild_id) DO NOTHING`, guildID, by)
-	} else {
-		_, err = s.db.Exec(ctx,
-			`DELETE FROM discord_bots.assessment_guilds WHERE guild_id = $1`, guildID)
-	}
-
-	if err != nil {
-		return fmt.Errorf("write the assessment server: %w", err)
-	}
-
-	return nil
-}
-
 // Posts returns the forum posts of a server by ruling ID.
 func (s *Store) Posts(ctx context.Context, guildID string) (map[string]Post, error) {
 	rows, err := s.db.Query(ctx,

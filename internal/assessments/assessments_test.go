@@ -19,11 +19,8 @@ import (
 )
 
 type fakeStore struct {
-	guilds []string
-	posts  map[string]map[string]store.Post
+	posts map[string]map[string]store.Post
 }
-
-func (f *fakeStore) AssessmentGuilds(context.Context) ([]string, error) { return f.guilds, nil }
 
 func (f *fakeStore) Posts(_ context.Context, g string) (map[string]store.Post, error) {
 	out := map[string]store.Post{}
@@ -43,11 +40,23 @@ func (f *fakeStore) SavePost(_ context.Context, g string, p store.Post) error {
 }
 
 type fakeDiscord struct {
+	guilds  []string
 	forums  map[string]string
 	n       int
 	started []string
 	sent    []string
 	edits   []string
+}
+
+func (f *fakeDiscord) UserGuilds(
+	_ int, _, _ string, _ bool, _ ...discordgo.RequestOption,
+) ([]*discordgo.UserGuild, error) {
+	out := make([]*discordgo.UserGuild, 0, len(f.guilds))
+	for _, g := range f.guilds {
+		out = append(out, &discordgo.UserGuild{ID: g, Name: "Server " + g})
+	}
+
+	return out, nil
 }
 
 func (f *fakeDiscord) GuildChannels(
@@ -116,17 +125,34 @@ func items(ids ...string) []Item {
 	return out
 }
 
-func learnAPI(t *testing.T, list *[]Item) *httptest.Server {
+// learnAPI answers like the learn bot API. Each server in on is on. It
+// records the server names of the last report.
+func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *httptest.Server {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer s" {
+		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer s" {
 			http.Error(w, "no", http.StatusUnauthorized)
 
 			return
 		}
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": *list})
+		var in struct {
+			Servers []struct{ ID, Name string }
+		}
+
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, "bad", http.StatusBadRequest)
+
+			return
+		}
+
+		*reported = (*reported)[:0]
+		for _, s := range in.Servers {
+			*reported = append(*reported, s.ID+"="+s.Name)
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{"servers": on, "items": *list})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -139,9 +165,15 @@ func TestPosterOnce(t *testing.T) {
 		list = append(list, items(fmt.Sprintf("r%02d", i))...)
 	}
 
-	api := learnAPI(t, &list)
-	st := &fakeStore{guilds: []string{"g1", "g2"}, posts: map[string]map[string]store.Post{}}
-	dc := &fakeDiscord{forums: map[string]string{"g1": "forum1"}}
+	var reported []string
+
+	// g1 is on and has the forum, g2 is on with no forum, g3 is off.
+	api := learnAPI(t, &list, []string{"g1", "g2"}, &reported)
+	st := &fakeStore{posts: map[string]map[string]store.Post{}}
+	dc := &fakeDiscord{
+		guilds: []string{"g1", "g2", "g3"},
+		forums: map[string]string{"g1": "forum1", "g3": "forum3"},
+	}
 	p := &Poster{URL: api.URL, Secret: "s", Store: st, Discord: dc,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 
@@ -151,10 +183,15 @@ func TestPosterOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Only the server with a forum gets posts, at most MaxOpen.
+	// Only the server that is on and has a forum gets posts, at most
+	// MaxOpen. The server that is off gets none, though it has a forum.
 	if len(dc.started) != MaxOpen || dc.started[0] != "forum1 Commentary: Card r00" ||
-		len(st.posts["g2"]) != 0 {
-		t.Fatalf("started %v, g2 posts %v", dc.started, st.posts["g2"])
+		len(st.posts["g2"]) != 0 || len(st.posts["g3"]) != 0 {
+		t.Fatalf("started %v, g2 posts %v, g3 posts %v", dc.started, st.posts["g2"], st.posts["g3"])
+	}
+
+	if strings.Join(reported, ",") != "g1=Server g1,g2=Server g2,g3=Server g3" {
+		t.Errorf("reported %v", reported)
 	}
 
 	// r00 stops waiting: its post closes, and r10 gets the free place.
@@ -194,13 +231,6 @@ func TestPosterOnce(t *testing.T) {
 	p.Secret = "x"
 	if err := p.Once(ctx); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("wrong secret: %v", err)
-	}
-}
-
-func TestPosterNoGuilds(t *testing.T) {
-	p := &Poster{URL: "http://127.0.0.1:1", Store: &fakeStore{}, Discord: &fakeDiscord{}}
-	if err := p.Once(context.Background()); err != nil {
-		t.Errorf("no servers should not call the API: %v", err)
 	}
 }
 

@@ -65,12 +65,15 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   off an endpoint that accepts a bad signature.
 - **Answer in 3 seconds.** Discord drops a slow interaction. Do not call a
   slow service before the answer. Send a deferred answer for slow work.
-- **Assessments only in servers that the owner turns on.** `/assessments`
-  works only for an owner of the application (`app.Owner` or the team).
-  The Gateway instance reads `/api/bot/assessments` of keyforge-learn once a
-  minute with `LEARN_BOT_SECRET`. It posts at most 10 waiting rulings in the
-  forum named `assessments` and closes a post when its ruling stops
-  waiting. Without the secret the posts are off. The verdicts stay on learn.
+- **Assessments only in servers that an admin turns on.** keyforge-learn
+  keeps the switch of each server (`/rulings/servers`). Once a minute the
+  Gateway instance posts the servers of the bot to `POST
+  /api/bot/assessments`of learn with`LEARN_BOT_SECRET`, and gets back the
+  servers that are on and the waiting rulings. It posts at most 10 waiting
+  rulings in the forum named `assessments` of each server that is on, and
+  closes a post when its ruling stops waiting. Without the secret the posts
+  are off. The verdicts stay on learn. The `assessment_guilds` table is not
+  used; drop it by hand with `mage db:apply`.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments
   tables. Without the variable it skips.
