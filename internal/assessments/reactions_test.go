@@ -89,11 +89,12 @@ func TestReact(t *testing.T) {
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ctx := context.Background()
 
-	react := func(user, thread, msg, emoji string) {
+	event := func(user, thread, msg, emoji string, removed bool) {
 		p.React(ctx, "bot", &discordgo.MessageReaction{
 			UserID: user, ChannelID: thread, MessageID: msg, Emoji: discordgo.Emoji{Name: emoji},
-		})
+		}, removed)
 	}
+	react := func(user, thread, msg, emoji string) { event(user, thread, msg, emoji, false) }
 
 	react("bot", "t1", "t1", EmojiEditor)     // the bot itself
 	react("judge", "t1", "m9", EmojiJudge)    // not the first message
@@ -103,11 +104,20 @@ func TestReact(t *testing.T) {
 	react("ed", "t1", "t1", EmojiEditor)      // an editor approval
 	react("ed", "t1", "t1", EmojiChanges)     // changes in the editor step
 	react("stranger", "t1", "t1", EmojiJudge) // refused
+	// The bot removes the refused reaction: its removal event takes back
+	// nothing. The next removal of the same reaction is the user's own.
+	event("stranger", "t1", "t1", EmojiJudge, true)
+	event("ed", "t1", "t1", EmojiEditor, true)        // the editor takes it back
+	event("stranger", "t1", "t1", EmojiChanges, true) // refused retract
 
 	want := []verdict{
 		{RulingID: "r1", Revision: 2, DiscordID: "ed", Verdict: "approve", Role: "editor"},
 		{RulingID: "r1", Revision: 2, DiscordID: "ed", Verdict: "changes", Role: "editor"},
 		{RulingID: "r1", Revision: 2, DiscordID: "stranger", Verdict: "approve", Role: "judge"},
+		{RulingID: "r1", Revision: 2, DiscordID: "ed", Verdict: "approve", Role: "editor",
+			Retract: true},
+		{RulingID: "r1", Revision: 2, DiscordID: "stranger", Verdict: "changes", Role: "editor",
+			Retract: true},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("verdicts %+v", got)

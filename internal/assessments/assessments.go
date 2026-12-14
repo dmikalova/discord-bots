@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -150,6 +151,11 @@ type Poster struct {
 	Store   Store
 	Discord Discord
 	Log     *slog.Logger
+
+	// dropped are the refused reactions that the bot removed, so that their
+	// removal events take back nothing.
+	mu      sync.Mutex
+	dropped map[string]bool
 }
 
 // Run posts once a minute until ctx ends. A failed run waits for the next.

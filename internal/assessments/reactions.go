@@ -84,6 +84,7 @@ type verdict struct {
 	DiscordID string `json:"discord_id"`
 	Verdict   string `json:"verdict"`
 	Role      string `json:"role"`
+	Retract   bool   `json:"retract,omitempty"`
 }
 
 // errRefused is a verdict that learn refused: the user has no account or
@@ -91,16 +92,23 @@ type verdict struct {
 var errRefused = errors.New("learn refused the verdict")
 
 // React sends the verdict of a reaction to the first message of an open
-// post to learn. selfID is the user ID of the bot: its own reactions give
-// no verdict. A refused verdict loses its reaction, so that the count of a
-// reaction is the count of the verdicts. The removal needs the Manage
-// Messages permission.
-func (p *Poster) React(ctx context.Context, selfID string, r *discordgo.MessageReaction) {
+// post to learn. A removed reaction takes the verdict back. selfID is the
+// user ID of the bot: its own reactions give no verdict. A refused verdict
+// loses its reaction, so that the count of a reaction is the count of the
+// verdicts. The removal needs the Manage Messages permission.
+func (p *Poster) React(
+	ctx context.Context, selfID string, r *discordgo.MessageReaction, removed bool,
+) {
 	if r.UserID == selfID || r.MessageID != r.ChannelID {
 		return
 	}
 
-	v := verdict{DiscordID: r.UserID, Verdict: "approve"}
+	key := r.ChannelID + " " + r.Emoji.Name + " " + r.UserID
+	if removed && p.takeDropped(key) {
+		return
+	}
+
+	v := verdict{DiscordID: r.UserID, Verdict: "approve", Retract: removed}
 
 	switch r.Emoji.Name {
 	case EmojiJudge:
@@ -136,15 +144,46 @@ func (p *Poster) React(ctx context.Context, selfID string, r *discordgo.MessageR
 	err = p.sendVerdict(ctx, v)
 
 	switch {
+	case errors.Is(err, errRefused) && removed:
+		// The verdict was not there, so nothing changes.
 	case errors.Is(err, errRefused):
+		p.drop(key)
+
 		if err := p.Discord.MessageReactionRemove(
 			r.ChannelID, r.MessageID, r.Emoji.Name, r.UserID,
 		); err != nil {
+			p.takeDropped(key)
 			p.Log.Warn("remove a refused reaction", "thread", r.ChannelID, "error", err)
 		}
 	case err != nil:
 		p.Log.Warn("send the verdict of a reaction", "error", err)
 	}
+}
+
+// drop marks a reaction that the bot removes.
+func (p *Poster) drop(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.dropped == nil {
+		p.dropped = map[string]bool{}
+	}
+
+	p.dropped[key] = true
+}
+
+// takeDropped reports whether the bot removed the reaction, and forgets it.
+func (p *Poster) takeDropped(key string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if !p.dropped[key] {
+		return false
+	}
+
+	delete(p.dropped, key)
+
+	return true
 }
 
 func (p *Poster) sendVerdict(ctx context.Context, v verdict) error {
