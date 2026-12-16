@@ -24,6 +24,7 @@ import (
 	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/decks"
 	"github.com/dmikalova/discord-bots/internal/gallery"
+	"github.com/dmikalova/discord-bots/internal/rulings"
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
@@ -86,7 +87,10 @@ type Handler struct {
 	Decks     Decks
 	Gallery   Gallery
 	Settings  Settings
-	Log       *slog.Logger
+	// Rulings are the published rulings for the rulings menu. Nil shows
+	// no menu.
+	Rulings rulings.Source
+	Log     *slog.Logger
 }
 
 // ServeHTTP checks the signature, then answers the interaction. Discord
@@ -130,6 +134,10 @@ func (h *Handler) answer(
 		return &discordgo.InteractionResponse{Type: discordgo.InteractionResponsePong}
 	case discordgo.InteractionApplicationCommandAutocomplete:
 		return h.autocomplete(ctx, in.ApplicationCommandData())
+	case discordgo.InteractionMessageComponent:
+		if d := in.MessageComponentData(); d.CustomID == rulings.MenuID && len(d.Values) > 0 {
+			return h.ruling(d.Values[0])
+		}
 	case discordgo.InteractionApplicationCommand:
 		data := in.ApplicationCommandData()
 
@@ -267,6 +275,40 @@ func (h *Handler) card(
 		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Embeds:          []*discordgo.MessageEmbed{cards.Embed(snap, c, loc)},
+			Components:      h.menu(snap, []string{c.ID}),
+			AllowedMentions: &discordgo.MessageAllowedMentions{},
+		},
+	}
+}
+
+// menu returns the rulings menu of the cards, or nil.
+func (h *Handler) menu(snap *cards.Snapshot, ids []string) []discordgo.MessageComponent {
+	if h.Rulings == nil {
+		return nil
+	}
+
+	return rulings.Menu(h.Rulings.Current(), ids, snap.Title)
+}
+
+// ruling posts the ruling that a person picked in a rulings menu.
+func (h *Handler) ruling(id string) *discordgo.InteractionResponse {
+	if h.Rulings == nil {
+		return private("The rulings are not loaded. Try again in a minute.")
+	}
+
+	r, ok := rulings.Find(h.Rulings.Current(), id)
+	if !ok {
+		return private("That ruling is gone. Ask for the card again.")
+	}
+
+	return &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Embeds: []*discordgo.MessageEmbed{
+				rulings.Embed(r, h.Cards.Current().Title, func(id string) string {
+					return cards.GalleryURL + id
+				}),
+			},
 			AllowedMentions: &discordgo.MessageAllowedMentions{},
 		},
 	}
@@ -437,7 +479,9 @@ const HelpText = "**KF Cards** shows KeyForge cards and decks from " +
 	"`power` instead, or type a gallery query such as `house:mars type:action`, " +
 	"to see the first 18 cards that match in a grid.\n" +
 	"- `[card name]` in a message shows that card. Put up to 10 names in " +
-	"one message. The name can be the start of a card title.\n" +
+	"one message: two or more cards show as one post with their names and " +
+	"one image. The name can be the start of a card title.\n" +
+	"- A card with rulings gets a menu of its rulings. Pick one to post it.\n" +
 	"- `/deck <query>` searches decks.keyforge.cards and shows the first 3 " +
 	"decks. Type the query to get the field names, such as `house:` or " +
 	"`card:`.\n" +

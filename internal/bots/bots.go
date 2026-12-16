@@ -22,6 +22,7 @@ import (
 	"github.com/dmikalova/discord-bots/internal/commands"
 	"github.com/dmikalova/discord-bots/internal/gateway"
 	"github.com/dmikalova/discord-bots/internal/interactions"
+	"github.com/dmikalova/discord-bots/internal/rulings"
 )
 
 // Bot is one Discord application.
@@ -45,6 +46,9 @@ type Deps struct {
 	Decks    interactions.Decks
 	Gallery  interactions.Gallery
 	Settings interactions.Settings
+	// Rulings are the published rulings for the rulings menu. Nil shows
+	// no menu.
+	Rulings rulings.Source
 	// Assessments is the store of the assessments posts. Nil turns them off.
 	Assessments assessments.Store
 	// LearnSecret is the bearer secret of the learn bot API. Empty turns
@@ -90,6 +94,7 @@ func keyForge(d Deps) Bot {
 		Cards:    d.Cards,
 		Decks:    d.Decks,
 		Settings: d.Settings,
+		Rulings:  d.Rulings,
 		Log:      d.Log.With("bot", "keyforge"),
 	}
 
@@ -103,6 +108,7 @@ func keyForge(d Deps) Bot {
 				Decks:     d.Decks,
 				Gallery:   d.Gallery,
 				Settings:  d.Settings,
+				Rulings:   d.Rulings,
 				Log:       d.Log.With("bot", "keyforge"),
 			}
 		},

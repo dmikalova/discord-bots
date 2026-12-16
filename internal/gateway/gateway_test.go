@@ -13,6 +13,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/dmikalova/keyforge-data/card"
+	"github.com/dmikalova/keyforge-data/rulingsfeed"
 
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/decks"
@@ -96,6 +97,7 @@ func (f *fakeSender) deletedIDs() []string {
 func bot(brackets bool) *Bot {
 	snap := cards.NewSnapshot(&card.Dataset{Cards: []card.Card{
 		{ID: "anger-brobnar", Title: "Anger", Folded: "anger"},
+		{ID: "plague-wind-dis", Title: "Plague Wind", Folded: "plague wind"},
 	}})
 
 	return &Bot{
@@ -164,6 +166,51 @@ func TestAnswerCardsAndDeck(t *testing.T) {
 		t.Fatalf("deck embed = %+v", got)
 	}
 }
+
+// TestAnswerManyCards checks that two or more cards get one embed with
+// the names as links and one gallery image.
+func TestAnswerManyCards(t *testing.T) {
+	s := &fakeSender{}
+	msg := message("[Anger] then [plague wind] and [anger] again", false)
+
+	if err := bot(true).Answer(context.Background(), s, msg); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(s.sent) != 1 || len(s.sent[0].Embeds) != 1 {
+		t.Fatalf("sent = %+v", s.sent)
+	}
+
+	e := s.sent[0].Embeds[0]
+	if e.Title != "2 cards" || !strings.Contains(e.Description, "[Anger](") ||
+		!strings.Contains(e.Description, "[Plague Wind](") || e.Image == nil ||
+		!strings.Contains(e.Image.URL, "/grid.jpg?q=") ||
+		!strings.Contains(e.Image.URL, "plague+wind") &&
+			!strings.Contains(e.Image.URL, "Plague+Wind") {
+		t.Fatalf("embed = %+v, image %+v", e, e.Image)
+	}
+}
+
+// TestAnswerRulingsMenu checks that a card with rulings gets the menu.
+func TestAnswerRulingsMenu(t *testing.T) {
+	b := bot(true)
+	b.Rulings = fakeFeed{rulingsfeed.NewIndex(&rulingsfeed.File{Rulings: []rulingsfeed.Ruling{
+		{ID: "r1", Kind: rulingsfeed.KindFAQ, Answer: "Yes.", Cards: []string{"anger-brobnar"}},
+	}})}
+
+	s := &fakeSender{}
+	if err := b.Answer(context.Background(), s, message("play [Anger]", false)); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(s.sent) != 1 || len(s.sent[0].Components) != 1 {
+		t.Fatalf("sent = %+v", s.sent)
+	}
+}
+
+type fakeFeed struct{ ix *rulingsfeed.Index }
+
+func (f fakeFeed) Current() *rulingsfeed.Index { return f.ix }
 
 func TestDeckMiss(t *testing.T) {
 	s := &fakeSender{}

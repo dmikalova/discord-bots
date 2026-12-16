@@ -5,8 +5,8 @@ github.com/bwmarrin/discordgo v0.29.0/go.mod h1:NJZpH+1AfhIcyQsPeuBKsUtYrRnjkyu0
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/dmikalova/keyforge-data v1.178.0 h1:J4NRU0UjjvnM6NU78N8A6NYj0ocGSfppFk3a9giB/tc=
-github.com/dmikalova/keyforge-data v1.178.0/go.mod h1:9lNZ2yzljAgW6ez40d3CUAHvF47vxtcyl38kY/1wgg0=
+github.com/dmikalova/keyforge-data v1.231.0 h1:6zGQBzE800x2aqaGV/QPxuFdqAYML8je5ZT9te1vAW0=
+github.com/dmikalova/keyforge-data v1.231.0/go.mod h1:M6FqqmabHmV+xK3dfTURT49JBxmF6RB0ic/elsgyzEU=
 github.com/dmikalova/project-standards v1.51.0 h1:PlvtTOCGWUpEpGk9hmIFOnqMWKqvzPW+gY9Xl+XCnuo=
 github.com/dmikalova/project-standards v1.51.0/go.mod h1:6F+Zdbn5+SMwFeZa4B+vCsrqF3e2eDxnZmOujD54mTc=
 github.com/go-toolsmith/astcopy v1.0.2 h1:YnWf5Rnh1hUudj11kei53kI57quN/VH6Hp1n+erozn0=

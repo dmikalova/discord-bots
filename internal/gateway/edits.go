@@ -183,7 +183,13 @@ func (b *Bot) Update(ctx context.Context, s Sender, m *discordgo.Message) error 
 
 	content := r.content()
 
+	menu := r.menu
+	if menu == nil {
+		menu = []discordgo.MessageComponent{}
+	}
+
 	edit := discordgo.NewMessageEdit(m.ChannelID, t.reply).SetEmbeds(r.embeds)
+	edit.Components = &menu
 	edit.Content = &content
 	edit.AllowedMentions = &discordgo.MessageAllowedMentions{}
 

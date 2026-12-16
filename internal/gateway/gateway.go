@@ -4,15 +4,19 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/dmikalova/keyforge-data/card"
 
 	"github.com/dmikalova/discord-bots/internal/cards"
 	"github.com/dmikalova/discord-bots/internal/decks"
+	"github.com/dmikalova/discord-bots/internal/gallery"
 	"github.com/dmikalova/discord-bots/internal/interactions"
+	"github.com/dmikalova/discord-bots/internal/rulings"
 )
 
 // Intents are the Gateway events the bot asks for. Message content is a
@@ -32,7 +36,10 @@ type Bot struct {
 	Cards    interactions.Cards
 	Decks    interactions.Decks
 	Settings interactions.Settings
-	Log      *slog.Logger
+	// Rulings are the published rulings for the rulings menu. Nil shows
+	// no menu.
+	Rulings rulings.Source
+	Log     *slog.Logger
 	// MissLife is how long a reply with only misses stays. Zero means 30 s.
 	MissLife time.Duration
 	// Reactions gets each added or removed reaction in a server, with the
@@ -109,6 +116,7 @@ type Sender interface {
 type reply struct {
 	embeds []*discordgo.MessageEmbed
 	misses []string
+	menu   []discordgo.MessageComponent
 }
 
 func (r reply) empty() bool { return len(r.embeds) == 0 && len(r.misses) == 0 }
@@ -138,6 +146,7 @@ func (b *Bot) send(s Sender, m *discordgo.Message, r reply) error {
 	sent, err := s.ChannelMessageSendComplex(m.ChannelID, &discordgo.MessageSend{
 		Content:         r.content(),
 		Embeds:          r.embeds,
+		Components:      r.menu,
 		Reference:       m.Reference(),
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
 	})
@@ -171,16 +180,36 @@ func (b *Bot) build(ctx context.Context, m *discordgo.Message) reply {
 	snap := b.Cards.Current()
 	loc := b.Cards.Localized(ctx, settings.Language)
 
-	var r reply
+	var (
+		r     reply
+		found []*card.Card
+	)
 
 	for _, name := range lookups.Cards {
-		if c, ok := snap.Match(name); ok {
-			r.embeds = append(r.embeds, cards.Embed(snap, c, loc))
+		if c, ok := snap.Match(name); ok && !slices.Contains(found, c) {
+			found = append(found, c)
 		}
 	}
 
-	found, misses := b.findDecks(ctx, snap, lookups.Decks)
-	r.embeds = append(r.embeds, found...)
+	if b.Rulings != nil && len(found) > 0 {
+		ids := make([]string, len(found))
+		for i, c := range found {
+			ids[i] = c.ID
+		}
+
+		r.menu = rulings.Menu(b.Rulings.Current(), ids, snap.Title)
+	}
+
+	switch len(found) {
+	case 0:
+	case 1:
+		r.embeds = append(r.embeds, cards.Embed(snap, found[0], loc))
+	default:
+		r.embeds = append(r.embeds, cardsEmbed(found, loc))
+	}
+
+	deckEmbeds, misses := b.findDecks(ctx, snap, lookups.Decks)
+	r.embeds = append(r.embeds, deckEmbeds...)
 	r.embeds = r.embeds[:min(len(r.embeds), MaxCards)]
 	r.misses = misses
 
@@ -226,4 +255,25 @@ func (b *Bot) findDecks(
 	}
 
 	return found, misses
+}
+
+// cardsEmbed is one embed for two or more cards: their names as links to
+// their gallery pages, and one gallery image of the cards.
+func cardsEmbed(found []*card.Card, loc *card.Localized) *discordgo.MessageEmbed {
+	lines := make([]string, len(found))
+	terms := make([]string, len(found))
+
+	for i, c := range found {
+		lines[i] = fmt.Sprintf("[%s](%s%s)", loc.Title(c), cards.GalleryURL, c.ID)
+		terms[i] = `n="` + strings.ReplaceAll(c.Title, `"`, "") + `"`
+	}
+
+	q := strings.Join(terms, " or ")
+
+	return &discordgo.MessageEmbed{
+		Title:       fmt.Sprintf("%d cards", len(found)),
+		URL:         gallery.SearchURL(q),
+		Description: strings.Join(lines, "\n"),
+		Image:       &discordgo.MessageEmbedImage{URL: gallery.GridURL(q)},
+	}
 }

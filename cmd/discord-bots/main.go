@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/dmikalova/keyforge-data/rulingsfeed"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/dmikalova/discord-bots/internal/bots"
@@ -82,12 +83,16 @@ func run() error {
 
 	go loader.Run(ctx)
 
+	feed := rulingsfeed.NewLoader("", log)
+	go feed.Run(ctx)
+
 	enabled, unknown := bots.Enabled(
 		bots.All(bots.Deps{
 			Cards:       loader,
 			Decks:       decks.NewClient(),
 			Gallery:     gallery.NewClient(),
 			Settings:    db,
+			Rulings:     feed,
 			Assessments: db,
 			LearnSecret: cfg.LearnSecret,
 			Log:         log,

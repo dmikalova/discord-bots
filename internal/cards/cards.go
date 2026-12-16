@@ -99,6 +99,15 @@ func (s *Snapshot) ByID(id string) (*card.Card, bool) {
 	return c, ok
 }
 
+// Title returns the title of the card with a dataset ID, or "".
+func (s *Snapshot) Title(id string) string {
+	if c, ok := s.ByID(id); ok {
+		return c.Title
+	}
+
+	return ""
+}
+
 // Find returns the card that name means: an exact title or alias first,
 // then the shortest title that starts with the name, then the shortest
 // title that contains it.
