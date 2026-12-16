@@ -86,6 +86,9 @@ type Item struct {
 	// Reactions are the verdicts on the newest revision that reactions
 	// gave. A reaction of a person without one goes.
 	Reactions []Reaction `json:"reactions"`
+	// Images are the image URLs of the cards. The first message attaches
+	// them.
+	Images []string `json:"images"`
 }
 
 // Reaction is a verdict of a Discord user that holds.
@@ -153,6 +156,11 @@ type Discord interface {
 		beforeID, afterID string,
 		options ...discordgo.RequestOption,
 	) ([]*discordgo.User, error)
+	ThreadMemberAdd(threadID, memberID string, options ...discordgo.RequestOption) error
+	GuildThreadsActive(
+		guildID string,
+		options ...discordgo.RequestOption,
+	) (*discordgo.ThreadsList, error)
 }
 
 // Poster keeps the forum posts in step with the waiting rulings.
@@ -249,6 +257,9 @@ type answer struct {
 	Servers []string          `json:"servers"`
 	Items   []Item            `json:"items"`
 	Closed  map[string]string `json:"closed"`
+	// Followers are the Discord accounts of the judges and the editors. Each
+	// open post has them as members, so that it shows in their lists.
+	Followers []string `json:"followers"`
 }
 
 // sync posts the servers of the bot and the rulings of its open posts to
@@ -288,12 +299,7 @@ func (p *Poster) sync(
 	req.Header.Set("Authorization", "Bearer "+p.Secret)
 	req.Header.Set("Content-Type", "application/json")
 
-	c := p.HTTP
-	if c == nil {
-		c = http.DefaultClient
-	}
-
-	resp, err := c.Do(req)
+	resp, err := p.client().Do(req)
 	if err != nil {
 		return nil, answer{}, fmt.Errorf("read the learn API: %w", err)
 	}
@@ -339,6 +345,7 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 	}
 
 	open := 0
+	active := p.active(guildID)
 
 	for _, post := range posts {
 		if !post.Open {
@@ -348,7 +355,11 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 		if it, ok := waiting[post.RulingID]; ok {
 			open++
 
-			if err := p.refresh(ctx, guildID, post, it); err != nil {
+			if err := p.wake(post.ThreadID, active); err != nil {
+				return err
+			}
+
+			if err := p.refresh(ctx, guildID, post, it, ans.Followers); err != nil {
 				return err
 			}
 
@@ -371,9 +382,9 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 		case ok && post.Open:
 			continue
 		case ok:
-			err = p.reopen(ctx, guildID, post, it)
+			err = p.reopen(ctx, guildID, post, it, ans.Followers)
 		default:
-			err = p.create(ctx, guildID, forum, it)
+			err = p.create(ctx, guildID, forum, it, ans.Followers)
 		}
 
 		if err != nil {
@@ -403,19 +414,25 @@ func (p *Poster) forum(guildID string) (string, error) {
 	return "", nil
 }
 
-func (p *Poster) create(ctx context.Context, guildID, forum string, it Item) error {
+func (p *Poster) create(
+	ctx context.Context, guildID, forum string, it Item, followers []string,
+) error {
 	th, err := p.Discord.ForumThreadStartComplex(forum,
 		&discordgo.ThreadStart{Name: Title(it), AutoArchiveDuration: archiveAfter},
-		&discordgo.MessageSend{Content: Body(it), AllowedMentions: noMentions()},
+		&discordgo.MessageSend{
+			Content: Body(it), AllowedMentions: noMentions(), Files: p.cardFiles(ctx, it),
+		},
 	)
 	if err != nil {
 		return fmt.Errorf("start a post: %w", err)
 	}
 
 	p.react(th.ID, "", it.Step)
+	p.follow(th.ID, followers)
 
 	return p.Store.SavePost(ctx, guildID, store.Post{
-		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision, Digest: Digest(it),
+		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision,
+		Digest: postDigest(it, followers),
 		Pinned: p.pin(th.ID), Step: it.Step,
 	})
 }
@@ -436,8 +453,10 @@ func (p *Poster) pin(threadID string) bool {
 
 // refresh edits an open post when its title or first message changed, and
 // notes a new revision of the ruling in the post.
-func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, it Item) error {
-	d := Digest(it)
+func (p *Poster) refresh(
+	ctx context.Context, guildID string, post store.Post, it Item, followers []string,
+) error {
+	d := postDigest(it, followers)
 	if post.Digest == d && post.Revision == it.Revision && post.Pinned && post.Step == it.Step {
 		return nil
 	}
@@ -472,6 +491,11 @@ func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, i
 
 	newTitle, newBody := newParts[0], newParts[1]
 
+	// A post from before the followers, or a new judge or editor.
+	if len(oldParts) < 4 || oldParts[3] != newParts[3] {
+		p.follow(post.ThreadID, followers)
+	}
+
 	// Discord allows few renames of a channel, so a rename waits for a new
 	// title.
 	if oldTitle != newTitle {
@@ -483,9 +507,11 @@ func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, i
 
 	if oldBody != newBody {
 		body := Body(it)
+		files := p.cardFiles(ctx, it)
+
 		if _, err := p.Discord.ChannelMessageEditComplex(&discordgo.MessageEdit{
 			Channel: post.ThreadID, ID: post.ThreadID, Content: &body,
-			AllowedMentions: noMentions(),
+			AllowedMentions: noMentions(), Files: files, Attachments: keep(files),
 		}); err != nil {
 			return fmt.Errorf("edit the first message: %w", err)
 		}
@@ -546,7 +572,9 @@ func (p *Poster) close(ctx context.Context, guildID string, post store.Post, sta
 	return p.Store.SavePost(ctx, guildID, post)
 }
 
-func (p *Poster) reopen(ctx context.Context, guildID string, post store.Post, it Item) error {
+func (p *Poster) reopen(
+	ctx context.Context, guildID string, post store.Post, it Item, followers []string,
+) error {
 	no := false
 	if _, err := p.Discord.ChannelEditComplex(post.ThreadID,
 		&discordgo.ChannelEdit{Archived: &no, Locked: &no}); err != nil {
@@ -566,7 +594,7 @@ func (p *Poster) reopen(ctx context.Context, guildID string, post store.Post, it
 		return err
 	}
 
-	return p.refresh(ctx, guildID, post, it)
+	return p.refresh(ctx, guildID, post, it, followers)
 }
 
 // Title is the post title: the label and the cards of the ruling, such as
@@ -652,8 +680,8 @@ func Revised(it Item, link string) string {
 	return cut(msg, maxMessage)
 }
 
-// Digest is a hash of the title, a hash of the first message of a post and
-// a hash of the reactions that hold, joined by colons.
+// Digest is a hash of the title, a hash of the first message of a post with
+// its card images and a hash of the reactions that hold, joined by colons.
 func Digest(it Item) string {
 	keys := make([]string, 0, len(it.Reactions))
 	for _, r := range it.Reactions {
@@ -662,7 +690,17 @@ func Digest(it Item) string {
 
 	slices.Sort(keys)
 
-	return hash(Title(it)) + ":" + hash(Body(it)) + ":" + hash(strings.Join(keys, "\n"))
+	body := Body(it)
+	if len(it.Images) > 0 {
+		body += "\n" + strings.Join(it.Images, "\n")
+	}
+
+	return hash(Title(it)) + ":" + hash(body) + ":" + hash(strings.Join(keys, "\n"))
+}
+
+// postDigest is the Digest of a post with a hash of its followers.
+func postDigest(it Item, followers []string) string {
+	return Digest(it) + ":" + hash(strings.Join(followers, "\n"))
 }
 
 func hash(s string) string {

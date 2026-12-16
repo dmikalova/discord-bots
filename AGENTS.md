@@ -83,6 +83,13 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   from reactions on the newest revision of each waiting ruling. After an
   edit or a take-back on the site, the bot removes each reaction without a
   verdict, and the removal takes back nothing (`prune`).
+- **Each open post has the judges and editors as members.** Learn sends
+  the Discord accounts of the rulings roles (`followers`). The bot adds
+  them to each new post, and to each open post when the list changes. A
+  member sees the post in the channel list. The bot opens again each open
+  post that Discord archived (`wake`).
+- **The first message attaches the card images.** Learn sends the image
+  URLs. The bot uploads at most 10, and an edit replaces them.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments
   tables. Without the variable it skips.

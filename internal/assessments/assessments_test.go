@@ -69,6 +69,39 @@ type fakeDiscord struct {
 	reacts []string
 	// reactors are the users of each reaction on every first message.
 	reactors map[string][]*discordgo.User
+	// joins records each follower add as "thread user".
+	joins []string
+	// archived are the threads that Discord archived.
+	archived map[string]bool
+	// files records the attachment names of each new or edited first
+	// message.
+	files []string
+}
+
+func (f *fakeDiscord) ThreadMemberAdd(th, user string, _ ...discordgo.RequestOption) error {
+	f.joins = append(f.joins, th+" "+user)
+
+	return nil
+}
+
+func (f *fakeDiscord) GuildThreadsActive(
+	_ string, _ ...discordgo.RequestOption,
+) (*discordgo.ThreadsList, error) {
+	out := &discordgo.ThreadsList{}
+
+	for i := 1; i <= f.n; i++ {
+		if id := fmt.Sprintf("t%d", i); !f.archived[id] {
+			out.Threads = append(out.Threads, &discordgo.Channel{ID: id})
+		}
+	}
+
+	return out, nil
+}
+
+func (f *fakeDiscord) recordFiles(ch string, files []*discordgo.File) {
+	for _, file := range files {
+		f.files = append(f.files, ch+" "+file.Name)
+	}
 }
 
 func (f *fakeDiscord) MessageReactions(
@@ -108,6 +141,11 @@ func (f *fakeDiscord) ChannelMessageEditComplex(
 	}
 
 	f.bodies = append(f.bodies, m.Channel+"/"+m.ID+" "+strings.SplitN(*m.Content, "\n", 2)[0])
+	f.recordFiles(m.Channel, m.Files)
+
+	if m.Attachments == nil || len(*m.Attachments) != len(m.Files) {
+		return nil, fmt.Errorf("an edit keeps the old images")
+	}
 
 	return &discordgo.Message{}, nil
 }
@@ -153,6 +191,7 @@ func (f *fakeDiscord) ForumThreadStartComplex(
 ) (*discordgo.Channel, error) {
 	f.n++
 	f.started = append(f.started, ch+" "+th.Name)
+	f.recordFiles(fmt.Sprintf("t%d", f.n), m.Files)
 
 	if m.AllowedMentions == nil || len(m.AllowedMentions.Parse) != 0 {
 		return nil, fmt.Errorf("a post may mention people")
@@ -206,6 +245,9 @@ func items(ids ...string) []Item {
 
 // learnAPI answers like the learn bot API. Each server in on is on. It
 // records the server names of the last report.
+// followers are the judges and editors that the fake learn API sends.
+var followers = []string{"u-judge", "u-editor"}
+
 func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *httptest.Server {
 	t.Helper()
 
@@ -242,7 +284,9 @@ func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *http
 		}
 
 		_ = json.NewEncoder(w).
-			Encode(map[string]any{"servers": on, "items": *list, "closed": closed})
+			Encode(map[string]any{
+				"servers": on, "items": *list, "closed": closed, "followers": followers,
+			})
 	}))
 	t.Cleanup(srv.Close)
 
