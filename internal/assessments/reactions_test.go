@@ -3,11 +3,13 @@ package assessments
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
@@ -125,5 +127,92 @@ func TestReact(t *testing.T) {
 
 	if !slices.Equal(dc.reacts, []string{"-t1 ✅ stranger"}) {
 		t.Errorf("reaction changes %v", dc.reacts)
+	}
+}
+
+func TestPrune(t *testing.T) {
+	users := func(ids ...string) []*discordgo.User {
+		out := make([]*discordgo.User, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, &discordgo.User{ID: id})
+		}
+
+		return out
+	}
+
+	many := make([]string, 0, 150)
+	for i := range 150 {
+		many = append(many, fmt.Sprintf("m%03d", i))
+	}
+
+	cases := []struct {
+		name  string
+		it    Item
+		exact bool
+		judge []string
+		want  []string
+	}{
+		{
+			name:  "exact keeps the reactions that hold",
+			exact: true,
+			it: Item{
+				Reactions: []Reaction{{DiscordID: "d1", Role: stepJudge, Verdict: "approve"}},
+			},
+			judge: []string{"d1", "d2"},
+			want:  []string{"-t1 ✅ d2", "-t1 🏁 d3", "-t1 ❌ d4"},
+		},
+		{
+			name: "an old post keeps the approvals while it has some",
+			it:   Item{Approvals: 1}, judge: []string{"d1", "d2"},
+			want: []string{"-t1 🏁 d3", "-t1 ❌ d4"},
+		},
+		{
+			name: "an old post with no approval loses every reaction",
+			it:   Item{}, judge: []string{"d1"},
+			want: []string{"-t1 ✅ d1", "-t1 🏁 d3", "-t1 ❌ d4"},
+		},
+	}
+
+	for _, tc := range cases {
+		dc := &fakeDiscord{reactors: map[string][]*discordgo.User{
+			EmojiJudge:   append([]*discordgo.User{{ID: "bot", Bot: true}}, users(tc.judge...)...),
+			EmojiEditor:  users("d3"),
+			EmojiChanges: users("d4"),
+		}}
+		p := &Poster{Discord: dc, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+
+		p.prune("t1", tc.it, tc.exact)
+
+		if !slices.Equal(dc.reacts, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, dc.reacts, tc.want)
+		}
+
+		// The removal events take back nothing.
+		for _, r := range dc.reacts {
+			parts := strings.Fields(r[1:])
+			if !p.takeDropped(parts[0] + " " + parts[1] + " " + parts[2]) {
+				t.Errorf("%s: %s is not marked", tc.name, r)
+			}
+		}
+	}
+
+	dc := &fakeDiscord{reactors: map[string][]*discordgo.User{EmojiJudge: users(many...)}}
+	p := &Poster{Discord: dc, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	p.prune("t1", Item{}, true)
+
+	if len(dc.reacts) != 150 {
+		t.Errorf("a long list: %d removals", len(dc.reacts))
+	}
+}
+
+func TestCloseNote(t *testing.T) {
+	for status, want := range map[string]string{
+		"published": "This ruling has been published.",
+		"draft":     "A reviewer asked for changes. The post opens again with the next revision.",
+		"":          "This ruling no longer waits for a review. The post is closed.",
+	} {
+		if got := CloseNote(status); got != want {
+			t.Errorf("%q: %q", status, got)
+		}
 	}
 }

@@ -230,3 +230,89 @@ func (p *Poster) sendVerdict(ctx context.Context, v verdict) error {
 		return fmt.Errorf("send the verdict: status %d", resp.StatusCode)
 	}
 }
+
+// reactionEmoji is the reaction of a verdict that holds.
+func reactionEmoji(r Reaction) string {
+	switch {
+	case r.Verdict == "changes":
+		return EmojiChanges
+	case r.Role == stepEditor:
+		return EmojiEditor
+	}
+
+	return EmojiJudge
+}
+
+// maxReactionPage is the most users that one list of a reaction gives.
+const maxReactionPage = 100
+
+// prune removes the reactions of people on the first message of a post that
+// no verdict holds: the verdict went with an edit on the site, or its
+// author took it back there. exact is false for a post from before learn
+// reported the reactions: then an approval stays while the ruling has any,
+// and the others go, since an editor verdict or a request for changes ends
+// the wait. The removal events take back nothing.
+func (p *Poster) prune(threadID string, it Item, exact bool) {
+	holds := map[string]bool{}
+	for _, r := range it.Reactions {
+		holds[reactionEmoji(r)+" "+r.DiscordID] = true
+	}
+
+	for _, e := range []string{EmojiJudge, EmojiEditor, EmojiChanges} {
+		if !exact && e == EmojiJudge && it.Approvals > 0 {
+			continue
+		}
+
+		users, err := p.reactionUsers(threadID, e)
+		if err != nil {
+			p.Log.Warn("list the reactions of a post", "thread", threadID, "error", err)
+
+			continue
+		}
+
+		for _, u := range users {
+			if u.Bot || holds[e+" "+u.ID] {
+				continue
+			}
+
+			key := threadID + " " + e + " " + u.ID
+			p.drop(key)
+
+			if err := p.Discord.MessageReactionRemove(threadID, threadID, e, u.ID); err != nil {
+				p.takeDropped(key)
+				p.Log.Warn("remove a reaction without a verdict", "thread", threadID, "error", err)
+			}
+		}
+	}
+}
+
+// reactionUsers lists every user of a reaction on the first message of a
+// post, a page at a time.
+func (p *Poster) reactionUsers(threadID, emoji string) ([]*discordgo.User, error) {
+	var (
+		out   []*discordgo.User
+		after string
+	)
+
+	for {
+		page, err := p.Discord.MessageReactions(
+			threadID,
+			threadID,
+			emoji,
+			maxReactionPage,
+			"",
+			after,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("list the reaction %s: %w", emoji, err)
+		}
+
+		out = append(out, page...)
+
+		if len(page) < maxReactionPage {
+			return out, nil
+		}
+
+		after = page[len(page)-1].ID
+	}
+}

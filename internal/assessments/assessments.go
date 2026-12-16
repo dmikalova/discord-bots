@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,6 +83,16 @@ type Item struct {
 	// QuestionDiff and AnswerDiff are the word changes of an edit.
 	QuestionDiff []DiffPart `json:"question_diff"`
 	AnswerDiff   []DiffPart `json:"answer_diff"`
+	// Reactions are the verdicts on the newest revision that reactions
+	// gave. A reaction of a person without one goes.
+	Reactions []Reaction `json:"reactions"`
+}
+
+// Reaction is a verdict of a Discord user that holds.
+type Reaction struct {
+	DiscordID string `json:"discord_id"`
+	Role      string `json:"role"`
+	Verdict   string `json:"verdict"`
 }
 
 // DiffPart is a run of words: "=" for words that stay, "-" for removed
@@ -136,6 +147,12 @@ type Discord interface {
 		channelID, messageID, emojiID, userID string,
 		options ...discordgo.RequestOption,
 	) error
+	MessageReactions(
+		channelID, messageID, emojiID string,
+		limit int,
+		beforeID, afterID string,
+		options ...discordgo.RequestOption,
+	) ([]*discordgo.User, error)
 }
 
 // Poster keeps the forum posts in step with the waiting rulings.
@@ -183,7 +200,12 @@ func (p *Poster) Once(ctx context.Context) error {
 		return fmt.Errorf("list the servers of the bot: %w", err)
 	}
 
-	guilds, items, err := p.sync(ctx, mine)
+	open, err := p.openRulings(ctx, mine)
+	if err != nil {
+		return err
+	}
+
+	guilds, ans, err := p.sync(ctx, mine, open)
 	if err != nil {
 		return err
 	}
@@ -191,7 +213,7 @@ func (p *Poster) Once(ctx context.Context) error {
 	var errs []error
 
 	for _, g := range guilds {
-		if err := p.guild(ctx, g, items); err != nil {
+		if err := p.guild(ctx, g, ans); err != nil {
 			errs = append(errs, fmt.Errorf("server %s: %w", g, err))
 		}
 	}
@@ -199,9 +221,41 @@ func (p *Poster) Once(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// sync posts the servers of the bot to learn, and returns the servers with
-// the assessments on and the waiting rulings.
-func (p *Poster) sync(ctx context.Context, mine []*discordgo.UserGuild) ([]string, []Item, error) {
+// openRulings returns the rulings of the open posts in the servers of the
+// bot: learn gives the status of each one that no longer waits.
+func (p *Poster) openRulings(ctx context.Context, mine []*discordgo.UserGuild) ([]string, error) {
+	open := []string{}
+
+	for _, g := range mine {
+		posts, err := p.Store.Posts(ctx, g.ID)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, post := range posts {
+			if post.Open && !slices.Contains(open, post.RulingID) {
+				open = append(open, post.RulingID)
+			}
+		}
+	}
+
+	return open, nil
+}
+
+// answer is the answer of the learn API: the servers with the assessments
+// on, the waiting rulings, and the status of each open ruling that no
+// longer waits.
+type answer struct {
+	Servers []string          `json:"servers"`
+	Items   []Item            `json:"items"`
+	Closed  map[string]string `json:"closed"`
+}
+
+// sync posts the servers of the bot and the rulings of its open posts to
+// learn, and returns the servers with the assessments on and the answer.
+func (p *Poster) sync(
+	ctx context.Context, mine []*discordgo.UserGuild, open []string,
+) ([]string, answer, error) {
 	url := p.URL
 	if url == "" {
 		url = DefaultURL
@@ -214,7 +268,8 @@ func (p *Poster) sync(ctx context.Context, mine []*discordgo.UserGuild) ([]strin
 
 	report := struct {
 		Servers []server `json:"servers"`
-	}{Servers: make([]server, 0, len(mine))}
+		Open    []string `json:"open"`
+	}{Servers: make([]server, 0, len(mine)), Open: open}
 
 	for _, g := range mine {
 		report.Servers = append(report.Servers, server{ID: g.ID, Name: g.Name})
@@ -222,12 +277,12 @@ func (p *Poster) sync(ctx context.Context, mine []*discordgo.UserGuild) ([]strin
 
 	body, err := json.Marshal(report)
 	if err != nil {
-		return nil, nil, fmt.Errorf("write the server report: %w", err)
+		return nil, answer{}, fmt.Errorf("write the server report: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, nil, fmt.Errorf("make the learn request: %w", err)
+		return nil, answer{}, fmt.Errorf("make the learn request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+p.Secret)
@@ -240,35 +295,34 @@ func (p *Poster) sync(ctx context.Context, mine []*discordgo.UserGuild) ([]strin
 
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the learn API: %w", err)
+		return nil, answer{}, fmt.Errorf("read the learn API: %w", err)
 	}
 
-	var out struct {
-		Servers []string `json:"servers"`
-		Items   []Item   `json:"items"`
-	}
+	var out answer
 
 	// The learn API sends about 1 KB for each waiting ruling.
 	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&out)
 
 	if err := resp.Body.Close(); err != nil {
-		return nil, nil, fmt.Errorf("close the learn answer: %w", err)
+		return nil, answer{}, fmt.Errorf("close the learn answer: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("read the learn API: status %d", resp.StatusCode)
+		return nil, answer{}, fmt.Errorf("read the learn API: status %d", resp.StatusCode)
 	}
 
 	if decodeErr != nil {
-		return nil, nil, fmt.Errorf("parse the learn API: %w", decodeErr)
+		return nil, answer{}, fmt.Errorf("parse the learn API: %w", decodeErr)
 	}
 
-	return out.Servers, out.Items, nil
+	return out.Servers, out, nil
 }
 
 // guild closes the posts of the rulings that stopped waiting, then opens
 // posts for the first waiting rulings up to MaxOpen.
-func (p *Poster) guild(ctx context.Context, guildID string, items []Item) error {
+func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
+	items := ans.Items
+
 	forum, err := p.forum(guildID)
 	if err != nil || forum == "" {
 		return err
@@ -301,7 +355,7 @@ func (p *Poster) guild(ctx context.Context, guildID string, items []Item) error 
 			continue
 		}
 
-		if err := p.close(ctx, guildID, post); err != nil {
+		if err := p.close(ctx, guildID, post, ans.Closed[post.RulingID]); err != nil {
 			return err
 		}
 	}
@@ -393,12 +447,30 @@ func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, i
 		post.Step = it.Step
 	}
 
+	oldParts := strings.Split(post.Digest, ":")
+	newParts := strings.Split(d, ":")
+
+	// A verdict went away: an edit on the site, or a verdict taken back.
+	// A post from before the bot kept the reactions knows only its count.
+	switch {
+	case post.Revision != 0 && post.Revision != it.Revision:
+		p.prune(post.ThreadID, it, true)
+	case len(oldParts) < 3:
+		p.prune(post.ThreadID, it, false)
+	case oldParts[2] != newParts[2]:
+		p.prune(post.ThreadID, it, true)
+	}
+
 	if !post.Pinned {
 		post.Pinned = p.pin(post.ThreadID)
 	}
 
-	oldTitle, oldBody, _ := strings.Cut(post.Digest, ":")
-	newTitle, newBody, _ := strings.Cut(d, ":")
+	oldTitle, oldBody := oldParts[0], ""
+	if len(oldParts) > 1 {
+		oldBody = oldParts[1]
+	}
+
+	newTitle, newBody := newParts[0], newParts[1]
 
 	// Discord allows few renames of a channel, so a rename waits for a new
 	// title.
@@ -422,7 +494,7 @@ func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, i
 	// A post from before the bot kept the revision gets no revision note.
 	if post.Revision != 0 && post.Revision != it.Revision {
 		_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
-			Content:         Revised(it),
+			Content:         Revised(it, postLink(guildID, post.ThreadID)),
 			AllowedMentions: noMentions(),
 		})
 		if err != nil {
@@ -435,10 +507,28 @@ func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, i
 	return p.Store.SavePost(ctx, guildID, post)
 }
 
-func (p *Poster) close(ctx context.Context, guildID string, post store.Post) error {
+// closeNotes are the last messages of a post by the status of its ruling.
+var closeNotes = map[string]string{
+	"published": "This ruling has been published.",
+	"withdrawn": "This ruling has been withdrawn.",
+	"deleted":   "This ruling has been deleted.",
+	"duplicate": "This ruling is a duplicate of another ruling. The post is closed.",
+	"draft":     "A reviewer asked for changes. The post opens again with the next revision.",
+}
+
+// CloseNote is the last message of a post whose ruling has the status.
+func CloseNote(status string) string {
+	if n, ok := closeNotes[status]; ok {
+		return n
+	}
+
+	return "This ruling no longer waits for a review. The post is closed."
+}
+
+func (p *Poster) close(ctx context.Context, guildID string, post store.Post, status string) error {
 	// A note before the archive: an archived post takes no message.
 	_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
-		Content:         "This ruling no longer waits for a review. The post is closed.",
+		Content:         CloseNote(status),
 		AllowedMentions: noMentions(),
 	})
 	if err != nil {
@@ -546,9 +636,15 @@ func quote(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// Revised is the note of a new revision in a post.
-func Revised(it Item) string {
-	msg := fmt.Sprintf("Revision %d is up. The first message of the post shows it.", it.Revision)
+// postLink is the link to the first message of a post.
+func postLink(guildID, threadID string) string {
+	return "https://discord.com/channels/" + guildID + "/" + threadID + "/" + threadID
+}
+
+// Revised is the note of a new revision in a post: a link to the first
+// message, which shows it, and the word changes.
+func Revised(it Item, link string) string {
+	msg := fmt.Sprintf("[Revision %d is up.](<%s>)", it.Revision, link)
 	if d := diffText(it); d != "" {
 		msg += "\n\n" + d
 	}
@@ -556,10 +652,17 @@ func Revised(it Item) string {
 	return cut(msg, maxMessage)
 }
 
-// Digest is a hash of the title and a hash of the first message of a post,
-// joined by a colon.
+// Digest is a hash of the title, a hash of the first message of a post and
+// a hash of the reactions that hold, joined by colons.
 func Digest(it Item) string {
-	return hash(Title(it)) + ":" + hash(Body(it))
+	keys := make([]string, 0, len(it.Reactions))
+	for _, r := range it.Reactions {
+		keys = append(keys, r.DiscordID+" "+r.Role+" "+r.Verdict)
+	}
+
+	slices.Sort(keys)
+
+	return hash(Title(it)) + ":" + hash(Body(it)) + ":" + hash(strings.Join(keys, "\n"))
 }
 
 func hash(s string) string {

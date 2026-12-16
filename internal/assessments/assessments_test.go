@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -66,6 +67,23 @@ type fakeDiscord struct {
 	// reacts records each reaction change as "+thread emoji" or
 	// "-thread emoji user".
 	reacts []string
+	// reactors are the users of each reaction on every first message.
+	reactors map[string][]*discordgo.User
+}
+
+func (f *fakeDiscord) MessageReactions(
+	_, _, e string, limit int, _, after string, _ ...discordgo.RequestOption,
+) ([]*discordgo.User, error) {
+	all := f.reactors[e]
+
+	start := 0
+	for i, u := range all {
+		if u.ID == after {
+			start = i + 1
+		}
+	}
+
+	return all[start:min(len(all), start+limit)], nil
 }
 
 func (f *fakeDiscord) MessageReactionAdd(ch, _, e string, _ ...discordgo.RequestOption) error {
@@ -200,6 +218,7 @@ func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *http
 
 		var in struct {
 			Servers []struct{ ID, Name string }
+			Open    []string
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -213,7 +232,17 @@ func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *http
 			*reported = append(*reported, s.ID+"="+s.Name)
 		}
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"servers": on, "items": *list})
+		// Each open ruling that no longer waits is published.
+		closed := map[string]string{}
+
+		for _, id := range in.Open {
+			if !slices.ContainsFunc(*list, func(it Item) bool { return it.ID == id }) {
+				closed[id] = "published"
+			}
+		}
+
+		_ = json.NewEncoder(w).
+			Encode(map[string]any{"servers": on, "items": *list, "closed": closed})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -263,6 +292,7 @@ func TestPosterOnce(t *testing.T) {
 	}
 
 	if st.posts["g1"]["r00"].Open || len(dc.edits) != 1 || dc.edits[0] != "t1 archived=true" ||
+		!slices.Contains(dc.sent, "t1 This ruling has been published.") ||
 		dc.started[len(dc.started)-1] != "forum1 Commentary: Card r10" {
 		t.Fatalf(
 			"after r00 left: posts %v edits %v started %v",
@@ -303,7 +333,7 @@ func TestPosterOnce(t *testing.T) {
 		len(dc.bodies) != 1 || dc.bodies[0] != "t2/t2 Waits for judge approval 1 of 2." ||
 		len(
 			dc.sent,
-		) != 1 || dc.sent[0] != "t2 Revision 2 is up. The first message of the post shows it." {
+		) != 1 || dc.sent[0] != "t2 [Revision 2 is up.](<https://discord.com/channels/g1/t2/t2>)" {
 		t.Fatalf("revision: edits %v bodies %v sent %v", dc.edits, dc.bodies, dc.sent)
 	}
 
@@ -408,7 +438,7 @@ func TestTitleAndBody(t *testing.T) {
 		t.Errorf("edit body %q", got)
 	}
 
-	if got := Revised(edit); got != "Revision 3 is up. The first message of the post shows it.\n\n"+
+	if got := Revised(edit, "https://x/t"); got != "[Revision 3 is up.](<https://x/t>)\n\n"+
 		"A ~~\\*a\\*~~ __b.__" {
 		t.Errorf("revised %q", got)
 	}
