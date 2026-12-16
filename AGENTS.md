@@ -79,6 +79,10 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   /api/bot/verdict` of learn. Learn finds the login user of the Discord
   account and checks the role. The bot removes a refused reaction. The bot
   needs Pin Messages and Manage Messages in the forum.
+- **A reaction stays while its verdict holds.** Learn lists the verdicts
+  from reactions on the newest revision of each waiting ruling. After an
+  edit or a take-back on the site, the bot removes each reaction without a
+  verdict, and the removal takes back nothing (`prune`).
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments
   tables. Without the variable it skips.
