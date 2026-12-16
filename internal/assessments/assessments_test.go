@@ -146,7 +146,12 @@ func (f *fakeDiscord) ForumThreadStartComplex(
 func (f *fakeDiscord) ChannelMessageSendComplex(
 	ch string, m *discordgo.MessageSend, _ ...discordgo.RequestOption,
 ) (*discordgo.Message, error) {
-	f.sent = append(f.sent, ch+" "+strings.SplitN(m.Content, "\n", 2)[0])
+	line := ch + " " + strings.SplitN(m.Content, "\n", 2)[0]
+	if m.Reference != nil {
+		line += " (reply to " + m.Reference.ChannelID + "/" + m.Reference.MessageID + ")"
+	}
+
+	f.sent = append(f.sent, line)
 
 	return &discordgo.Message{}, nil
 }
@@ -303,7 +308,7 @@ func TestPosterOnce(t *testing.T) {
 		len(dc.bodies) != 1 || dc.bodies[0] != "t2/t2 Waits for judge approval 1 of 2." ||
 		len(
 			dc.sent,
-		) != 1 || dc.sent[0] != "t2 Revision 2 is up. The first message of the post shows it." {
+		) != 1 || dc.sent[0] != "t2 Revision 2 is up. (reply to t2/t2)" {
 		t.Fatalf("revision: edits %v bodies %v sent %v", dc.edits, dc.bodies, dc.sent)
 	}
 
@@ -408,7 +413,7 @@ func TestTitleAndBody(t *testing.T) {
 		t.Errorf("edit body %q", got)
 	}
 
-	if got := Revised(edit); got != "Revision 3 is up. The first message of the post shows it.\n\n"+
+	if got := Revised(edit); got != "Revision 3 is up.\n\n"+
 		"A ~~\\*a\\*~~ __b.__" {
 		t.Errorf("revised %q", got)
 	}

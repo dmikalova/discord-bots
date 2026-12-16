@@ -422,7 +422,12 @@ func (p *Poster) refresh(ctx context.Context, guildID string, post store.Post, i
 	// A post from before the bot kept the revision gets no revision note.
 	if post.Revision != 0 && post.Revision != it.Revision {
 		_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
-			Content:         Revised(it),
+			Content: Revised(it),
+			Reference: &discordgo.MessageReference{
+				MessageID: post.ThreadID,
+				ChannelID: post.ThreadID,
+				GuildID:   guildID,
+			},
 			AllowedMentions: noMentions(),
 		})
 		if err != nil {
@@ -546,9 +551,10 @@ func quote(s string) string {
 	return strings.Join(lines, "\n")
 }
 
-// Revised is the note of a new revision in a post.
+// Revised is the note of a new revision in a post. The bot sends it as a
+// reply to the first message, which shows the revision.
 func Revised(it Item) string {
-	msg := fmt.Sprintf("Revision %d is up. The first message of the post shows it.", it.Revision)
+	msg := fmt.Sprintf("Revision %d is up.", it.Revision)
 	if d := diffText(it); d != "" {
 		msg += "\n\n" + d
 	}
