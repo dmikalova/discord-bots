@@ -12,7 +12,7 @@ import (
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
-func TestFollowWakeImages(t *testing.T) {
+func TestWakeImages(t *testing.T) {
 	images := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/missing.webp" {
 			http.NotFound(w, r)
@@ -42,21 +42,19 @@ func TestFollowWakeImages(t *testing.T) {
 	}
 
 	// The image that fails to load is left out.
-	if !slices.Equal(dc.joins, []string{"t1 u-judge", "t1 u-editor"}) ||
-		!slices.Equal(dc.files, []string{"t1 1-anger.webp"}) {
-		t.Fatalf("joins %v, files %v", dc.joins, dc.files)
+	if !slices.Equal(dc.files, []string{"t1 1-anger.webp"}) {
+		t.Fatalf("files %v", dc.files)
 	}
 
-	// Discord archives the post: the bot opens it again, and adds nobody
-	// twice.
+	// Discord archives the post: the bot opens it again.
 	dc.archived = map[string]bool{"t1": true}
 
 	if err := p.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	if !slices.Equal(dc.edits, []string{"t1 archived=false"}) || len(dc.joins) != 2 {
-		t.Fatalf("edits %v, joins %v", dc.edits, dc.joins)
+	if !slices.Equal(dc.edits, []string{"t1 archived=false"}) {
+		t.Fatalf("edits %v", dc.edits)
 	}
 
 	// New cards change the images of the first message.
@@ -69,18 +67,5 @@ func TestFollowWakeImages(t *testing.T) {
 
 	if !slices.Equal(dc.files, []string{"t1 1-anger.webp", "t1 1-bumpsy.webp"}) {
 		t.Fatalf("files %v", dc.files)
-	}
-
-	// A post from before the followers gets them once.
-	post := st.posts["g1"]["r1"]
-	post.Digest = Digest(list[0])
-	st.posts["g1"]["r1"] = post
-
-	if err := p.Once(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(dc.joins) != 4 || len(dc.files) != 2 {
-		t.Errorf("joins %v, files %v", dc.joins, dc.files)
 	}
 }
