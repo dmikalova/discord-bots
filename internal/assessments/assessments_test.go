@@ -69,11 +69,19 @@ type fakeDiscord struct {
 	reacts []string
 	// reactors are the users of each reaction on every first message.
 	reactors map[string][]*discordgo.User
+	// joins records each follower add as "thread user".
+	joins []string
 	// archived are the threads that Discord archived.
 	archived map[string]bool
 	// files records the attachment names of each new or edited first
 	// message.
 	files []string
+}
+
+func (f *fakeDiscord) ThreadMemberAdd(th, user string, _ ...discordgo.RequestOption) error {
+	f.joins = append(f.joins, th+" "+user)
+
+	return nil
 }
 
 func (f *fakeDiscord) GuildThreadsActive(
@@ -237,6 +245,9 @@ func items(ids ...string) []Item {
 
 // learnAPI answers like the learn bot API. Each server in on is on. It
 // records the server names of the last report.
+// followers are the judges and editors that the fake learn API sends.
+var followers = []string{"u-judge", "u-editor"}
+
 func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *httptest.Server {
 	t.Helper()
 
@@ -274,7 +285,7 @@ func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *http
 
 		_ = json.NewEncoder(w).
 			Encode(map[string]any{
-				"servers": on, "items": *list, "closed": closed,
+				"servers": on, "items": *list, "closed": closed, "followers": followers,
 			})
 	}))
 	t.Cleanup(srv.Close)

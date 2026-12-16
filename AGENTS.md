@@ -83,9 +83,12 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   from reactions on the newest revision of each waiting ruling. After an
   edit or a take-back on the site, the bot removes each reaction without a
   verdict, and the removal takes back nothing (`prune`).
-- **The bot adds nobody to a post.** Discord posts and notifies "added X
-  to the thread" for each add, which is too loud. The bot opens again each
-  open post that Discord archived (`wake`).
+- **Each open post has the reviewers who opted in as members.** A judge or
+  an editor turns it on in the learn review queue (default off), because
+  Discord notifies each add. Learn sends their Discord accounts
+  (`followers`). The bot adds them to each new post, and to each open post
+  when the list changes. The bot opens again each open post that Discord
+  archived (`wake`).
 - **The first message attaches the card images.** Learn sends the image
   URLs. The bot uploads at most 10, and an edit replaces them.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a

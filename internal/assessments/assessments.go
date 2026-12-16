@@ -156,6 +156,7 @@ type Discord interface {
 		beforeID, afterID string,
 		options ...discordgo.RequestOption,
 	) ([]*discordgo.User, error)
+	ThreadMemberAdd(threadID, memberID string, options ...discordgo.RequestOption) error
 	GuildThreadsActive(
 		guildID string,
 		options ...discordgo.RequestOption,
@@ -256,6 +257,10 @@ type answer struct {
 	Servers []string          `json:"servers"`
 	Items   []Item            `json:"items"`
 	Closed  map[string]string `json:"closed"`
+	// Followers are the Discord accounts of the judges and the editors who
+	// opted in on learn. Each open post has them as members, so that it shows
+	// in their lists.
+	Followers []string `json:"followers"`
 }
 
 // sync posts the servers of the bot and the rulings of its open posts to
@@ -355,7 +360,7 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 				return err
 			}
 
-			if err := p.refresh(ctx, guildID, post, it); err != nil {
+			if err := p.refresh(ctx, guildID, post, it, ans.Followers); err != nil {
 				return err
 			}
 
@@ -378,9 +383,9 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 		case ok && post.Open:
 			continue
 		case ok:
-			err = p.reopen(ctx, guildID, post, it)
+			err = p.reopen(ctx, guildID, post, it, ans.Followers)
 		default:
-			err = p.create(ctx, guildID, forum, it)
+			err = p.create(ctx, guildID, forum, it, ans.Followers)
 		}
 
 		if err != nil {
@@ -411,7 +416,7 @@ func (p *Poster) forum(guildID string) (string, error) {
 }
 
 func (p *Poster) create(
-	ctx context.Context, guildID, forum string, it Item,
+	ctx context.Context, guildID, forum string, it Item, followers []string,
 ) error {
 	th, err := p.Discord.ForumThreadStartComplex(forum,
 		&discordgo.ThreadStart{Name: Title(it), AutoArchiveDuration: archiveAfter},
@@ -424,10 +429,11 @@ func (p *Poster) create(
 	}
 
 	p.react(th.ID, "", it.Step)
+	p.follow(th.ID, followers)
 
 	return p.Store.SavePost(ctx, guildID, store.Post{
 		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision,
-		Digest: Digest(it),
+		Digest: postDigest(it, followers),
 		Pinned: p.pin(th.ID), Step: it.Step,
 	})
 }
@@ -449,9 +455,9 @@ func (p *Poster) pin(threadID string) bool {
 // refresh edits an open post when its title or first message changed, and
 // notes a new revision of the ruling in the post.
 func (p *Poster) refresh(
-	ctx context.Context, guildID string, post store.Post, it Item,
+	ctx context.Context, guildID string, post store.Post, it Item, followers []string,
 ) error {
-	d := Digest(it)
+	d := postDigest(it, followers)
 	if post.Digest == d && post.Revision == it.Revision && post.Pinned && post.Step == it.Step {
 		return nil
 	}
@@ -485,6 +491,11 @@ func (p *Poster) refresh(
 	}
 
 	newTitle, newBody := newParts[0], newParts[1]
+
+	// A post from before the followers, or a new judge or editor.
+	if len(oldParts) < 4 || oldParts[3] != newParts[3] {
+		p.follow(post.ThreadID, followers)
+	}
 
 	// Discord allows few renames of a channel, so a rename waits for a new
 	// title.
@@ -563,7 +574,7 @@ func (p *Poster) close(ctx context.Context, guildID string, post store.Post, sta
 }
 
 func (p *Poster) reopen(
-	ctx context.Context, guildID string, post store.Post, it Item,
+	ctx context.Context, guildID string, post store.Post, it Item, followers []string,
 ) error {
 	no := false
 	if _, err := p.Discord.ChannelEditComplex(post.ThreadID,
@@ -584,7 +595,7 @@ func (p *Poster) reopen(
 		return err
 	}
 
-	return p.refresh(ctx, guildID, post, it)
+	return p.refresh(ctx, guildID, post, it, followers)
 }
 
 // Title is the post title: the label and the cards of the ruling, such as
@@ -686,6 +697,11 @@ func Digest(it Item) string {
 	}
 
 	return hash(Title(it)) + ":" + hash(body) + ":" + hash(strings.Join(keys, "\n"))
+}
+
+// postDigest is the Digest of a post with a hash of its followers.
+func postDigest(it Item, followers []string) string {
+	return Digest(it) + ":" + hash(strings.Join(followers, "\n"))
 }
 
 func hash(s string) string {

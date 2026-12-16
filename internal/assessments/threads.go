@@ -20,6 +20,17 @@ const (
 	maxImage = 8 << 20
 )
 
+// follow adds the followers to a post, so that it shows in their channel
+// lists. A follower who is not in the server cannot join: Discord refuses,
+// and the post goes on without them.
+func (p *Poster) follow(threadID string, followers []string) {
+	for _, id := range followers {
+		if err := p.Discord.ThreadMemberAdd(threadID, id); err != nil {
+			p.Log.Debug("add a follower to a post", "thread", threadID, "user", id, "error", err)
+		}
+	}
+}
+
 // active returns the IDs of the threads of a server that are not archived.
 // It returns nil when Discord does not answer, so that no post opens again
 // by mistake.
@@ -40,7 +51,7 @@ func (p *Poster) active(guildID string) map[string]bool {
 }
 
 // wake opens a post again that Discord archived after a week without a
-// message. An archived post leaves the channel lists of its members.
+// message. An archived post leaves the channel lists of its followers.
 func (p *Poster) wake(threadID string, active map[string]bool) error {
 	if active == nil || active[threadID] {
 		return nil
