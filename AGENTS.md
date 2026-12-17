@@ -69,7 +69,8 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   keeps the switch of each server (`/rulings/servers`). Once a minute the
   Gateway instance posts the servers of the bot to `POST
   /api/bot/assessments`of learn with`LEARN_BOT_SECRET`, and gets back the
-  servers that are on and the waiting rulings. It posts at most 10 waiting
+  servers that are on and the waiting rulings. It sends the ETag of the last
+  answer, and on a 304 it keeps that answer. It posts at most 10 waiting
   rulings in the forum named `assessments` of each server that is on, and
   closes a post when its ruling stops waiting. Without the secret the posts
   are off. The `assessment_guilds` table is not used; drop it by hand with

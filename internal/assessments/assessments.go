@@ -177,6 +177,12 @@ type Poster struct {
 	Discord Discord
 	Log     *slog.Logger
 
+	// lastTag and last are the ETag and the answer of the last learn
+	// answer. Learn answers 304 with no body while the answer stays the
+	// same, which saves the transfer of each poll. Only Once uses them.
+	lastTag string
+	last    answer
+
 	// dropped are the refused reactions that the bot removed, so that their
 	// removal events take back nothing.
 	mu      sync.Mutex
@@ -300,9 +306,21 @@ func (p *Poster) sync(
 	req.Header.Set("Authorization", "Bearer "+p.Secret)
 	req.Header.Set("Content-Type", "application/json")
 
+	if p.lastTag != "" {
+		req.Header.Set("If-None-Match", p.lastTag)
+	}
+
 	resp, err := p.client().Do(req)
 	if err != nil {
 		return nil, answer{}, fmt.Errorf("read the learn API: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusNotModified {
+		if err := resp.Body.Close(); err != nil {
+			return nil, answer{}, fmt.Errorf("close the learn answer: %w", err)
+		}
+
+		return p.last.Servers, p.last, nil
 	}
 
 	var out answer
@@ -321,6 +339,8 @@ func (p *Poster) sync(
 	if decodeErr != nil {
 		return nil, answer{}, fmt.Errorf("parse the learn API: %w", decodeErr)
 	}
+
+	p.lastTag, p.last = resp.Header.Get("ETag"), out
 
 	return out.Servers, out, nil
 }

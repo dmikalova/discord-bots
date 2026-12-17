@@ -509,3 +509,41 @@ func TestTitleAndBody(t *testing.T) {
 		t.Errorf("long title %q", tt)
 	}
 }
+
+// TestSyncNotModified checks that the poster sends the ETag of the last
+// answer and keeps that answer when learn answers 304.
+func TestSyncNotModified(t *testing.T) {
+	var tags []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tags = append(tags, r.Header.Get("If-None-Match"))
+		if r.Header.Get("If-None-Match") == `"a1"` {
+			w.WriteHeader(http.StatusNotModified)
+
+			return
+		}
+
+		w.Header().Set("ETag", `"a1"`)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"servers": []string{"g1"}, "items": []Item{{ID: "r1"}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	p := &Poster{URL: srv.URL, Secret: "s", HTTP: srv.Client()}
+
+	for range 2 {
+		on, ans, err := p.sync(t.Context(), nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !slices.Equal(on, []string{"g1"}) || len(ans.Items) != 1 || ans.Items[0].ID != "r1" {
+			t.Errorf("sync = %v, %+v", on, ans)
+		}
+	}
+
+	if !slices.Equal(tags, []string{"", `"a1"`}) {
+		t.Errorf("If-None-Match = %q, want none and then the ETag", tags)
+	}
+}
