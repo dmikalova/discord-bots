@@ -8,4 +8,6 @@ package main
 import (
 	// mage:import ci
 	_ "github.com/dmikalova/project-standards/ci"
+	// mage:import db
+	_ "github.com/dmikalova/project-standards/db"
 )
