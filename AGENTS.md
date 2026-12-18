@@ -73,8 +73,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   answer, and on a 304 it keeps that answer. It posts at most 10 waiting
   rulings in the forum named `assessments` of each server that is on, and
   closes a post when its ruling stops waiting. Without the secret the posts
-  are off. The `assessment_guilds` table is not used; drop it by hand with
-  `mage db:apply`.
+  are off.
 - **Verdicts from reactions go to learn.** A reaction to the first message
   of an open post (✅ judge, 🏁 editor, ❌ changes) goes to `POST
   /api/bot/verdict` of learn. Learn finds the login user of the Discord

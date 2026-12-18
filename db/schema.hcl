@@ -36,33 +36,6 @@ table "guild_settings" {
   }
 }
 
-// Not used: keyforge-learn keeps the servers with the assessments on. CI
-// refuses a dropped table, so drop it by hand with mage db:apply.
-table "assessment_guilds" {
-  schema = schema.discord_bots
-
-  column "guild_id" {
-    type = text
-    null = false
-  }
-
-  // The Discord user ID of the owner who turned the server on.
-  column "enabled_by" {
-    type = text
-    null = false
-  }
-
-  column "created_at" {
-    type    = timestamptz
-    null    = false
-    default = sql("now()")
-  }
-
-  primary_key {
-    columns = [column.guild_id]
-  }
-}
-
 // One forum post for each ruling in each server. The post stays when the
 // ruling stops waiting: the bot closes it, and opens it again if the
 // ruling waits again.
