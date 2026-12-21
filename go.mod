@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/bwmarrin/discordgo v0.29.0
 	github.com/dmikalova/keyforge-data v1.231.0
-	github.com/dmikalova/project-standards v1.51.0
+	github.com/dmikalova/project-standards v1.53.0
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/sync v0.25.0
 )
