@@ -187,7 +187,16 @@ type Poster struct {
 	// removal events take back nothing.
 	mu      sync.Mutex
 	dropped map[string]bool
+
+	// pinTried is the time of the last failed pin of each post. Only Once
+	// uses it. now is time.Now, or a test clock.
+	pinTried map[string]time.Time
+	now      func() time.Time
 }
+
+// pinRetry is the wait after a failed pin. A pin fails until a server admin
+// gives the bot the Pin Messages permission, so a retry each run is wasted.
+const pinRetry = time.Hour
 
 // Run posts once a minute until ctx ends. A failed run waits for the next.
 func (p *Poster) Run(ctx context.Context) error {
@@ -472,14 +481,48 @@ func (p *Poster) pin(threadID string) bool {
 	return true
 }
 
+// retryPin pins the first message of a post, at most once in pinRetry after
+// a failed pin. It reports whether the pin worked.
+func (p *Poster) retryPin(threadID string) bool {
+	now := time.Now
+	if p.now != nil {
+		now = p.now
+	}
+
+	if t, ok := p.pinTried[threadID]; ok && now().Sub(t) < pinRetry {
+		return false
+	}
+
+	if p.pin(threadID) {
+		delete(p.pinTried, threadID)
+
+		return true
+	}
+
+	if p.pinTried == nil {
+		p.pinTried = map[string]time.Time{}
+	}
+
+	p.pinTried[threadID] = now()
+
+	return false
+}
+
 // refresh edits an open post when its title or first message changed, and
 // notes a new revision of the ruling in the post.
 func (p *Poster) refresh(
 	ctx context.Context, guildID string, post store.Post, it Item, followers []string,
 ) error {
 	d := postDigest(it, followers)
-	if post.Digest == d && post.Revision == it.Revision && post.Pinned && post.Step == it.Step {
-		return nil
+	if post.Digest == d && post.Revision == it.Revision && post.Step == it.Step {
+		// Save only a pin that worked: an unchanged post needs no write.
+		if post.Pinned || !p.retryPin(post.ThreadID) {
+			return nil
+		}
+
+		post.Pinned = true
+
+		return p.Store.SavePost(ctx, guildID, post)
 	}
 
 	if post.Step != it.Step {
@@ -502,7 +545,7 @@ func (p *Poster) refresh(
 	}
 
 	if !post.Pinned {
-		post.Pinned = p.pin(post.ThreadID)
+		post.Pinned = p.retryPin(post.ThreadID)
 	}
 
 	oldTitle, oldBody := oldParts[0], ""

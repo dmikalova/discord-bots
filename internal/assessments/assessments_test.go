@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
@@ -422,7 +423,19 @@ func TestPosterOnce(t *testing.T) {
 		t.Fatalf("failed pin: post %+v bodies %v", st.posts["g1"]["r03"], dc.bodies)
 	}
 
+	// The next pin waits for pinRetry, so a run before it tries no pin.
 	dc.noPin = false
+	if err := p.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if st.posts["g1"]["r03"].Pinned || len(dc.pins) != 0 {
+		t.Fatalf("pin before the wait: post %+v pins %v", st.posts["g1"]["r03"], dc.pins)
+	}
+
+	later := time.Now().Add(pinRetry)
+	p.now = func() time.Time { return later }
+
 	if err := p.Once(ctx); err != nil {
 		t.Fatal(err)
 	}
