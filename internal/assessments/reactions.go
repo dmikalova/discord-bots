@@ -15,8 +15,8 @@ import (
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
-// DefaultVerdictURL is the learn bot API of the verdicts.
-const DefaultVerdictURL = "https://learn.keyforge.cards/api/bot/verdict"
+// DefaultVerdictURL is the Codex bot API of the verdicts.
+const DefaultVerdictURL = "https://codex.keyforge.cards/api/bot/verdict"
 
 // The reactions that give a verdict on the first message of a post.
 const (

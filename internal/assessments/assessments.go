@@ -1,9 +1,9 @@
 // Package assessments posts the rulings that wait for a review in the
 // "assessments" forum of each enabled Discord server.
 //
-// keyforge-learn owns the rulings, the review and the switch of each
-// server: an admin turns a server on on the learn servers page. Once a
-// minute the bot posts its servers to the learn bot API, and gets back the
+// Codex (keyforge-codex) owns the rulings, the review and the switch of
+// each server: an admin turns a server on on the Codex servers page. Once a
+// minute the bot posts its servers to the Codex bot API, and gets back the
 // servers that are on and the waiting rulings. Each server keeps at most
 // MaxOpen open posts. A post closes when its ruling stops waiting, and opens
 // again if the ruling waits again. A judge or an editor gives a verdict on
@@ -42,8 +42,8 @@ const MaxOpen = 10
 // Interval is the time between two runs.
 const Interval = time.Minute
 
-// DefaultURL is the learn bot API of the waiting rulings.
-const DefaultURL = "https://learn.keyforge.cards/api/bot/assessments"
+// DefaultURL is the Codex bot API of the waiting rulings.
+const DefaultURL = "https://codex.keyforge.cards/api/bot/assessments"
 
 // Discord limits.
 const (
