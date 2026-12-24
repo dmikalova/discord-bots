@@ -35,9 +35,9 @@ type Config struct {
 	// log it. Each bot reads its application ID and public key from Discord
 	// with its token.
 	Tokens map[string]string
-	// LearnSecret is the bearer secret of the keyforge-learn bot API. Empty
+	// CodexSecret is the bearer secret of the Codex bot API. Empty
 	// turns the assessments posts off. It is a credential: never log it.
-	LearnSecret string
+	CodexSecret string
 }
 
 // tokenKey matches the secret key of a bot token, such as
@@ -78,7 +78,7 @@ func parse(raw []byte, mode, port string) (Config, error) {
 		Port:        port,
 		DatabaseURL: strings.TrimSpace(s["DATABASE_URL_TRANSACTION"]),
 		Tokens:      map[string]string{},
-		LearnSecret: strings.TrimSpace(s["LEARN_BOT_SECRET"]),
+		CodexSecret: strings.TrimSpace(s["CODEX_BOT_SECRET"]),
 	}
 
 	for k, v := range s {

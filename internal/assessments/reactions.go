@@ -77,7 +77,7 @@ func (p *Poster) react(threadID, from, to string) {
 	}
 }
 
-// verdict is a verdict of a reaction, as the learn bot API takes it.
+// verdict is a verdict of a reaction, as the Codex bot API takes it.
 type verdict struct {
 	RulingID  string `json:"ruling_id"`
 	Revision  int    `json:"revision"`
@@ -87,12 +87,12 @@ type verdict struct {
 	Retract   bool   `json:"retract,omitempty"`
 }
 
-// errRefused is a verdict that learn refused: the user has no account or
+// errRefused is a verdict that Codex refused: the user has no account or
 // no role for the step, or the ruling moved on.
-var errRefused = errors.New("learn refused the verdict")
+var errRefused = errors.New("the verdict was refused by Codex")
 
 // React sends the verdict of a reaction to the first message of an open
-// post to learn. A removed reaction takes the verdict back. selfID is the
+// post to Codex. A removed reaction takes the verdict back. selfID is the
 // user ID of the bot: its own reactions give no verdict. A refused verdict
 // loses its reaction, so that the count of a reaction is the count of the
 // verdicts. The removal needs the Manage Messages permission.
@@ -248,7 +248,7 @@ const maxReactionPage = 100
 
 // prune removes the reactions of people on the first message of a post that
 // no verdict holds: the verdict went with an edit on the site, or its
-// author took it back there. exact is false for a post from before learn
+// author took it back there. exact is false for a post from before Codex
 // reported the reactions: then an approval stays while the ruling has any,
 // and the others go, since an editor verdict or a request for changes ends
 // the wait. The removal events take back nothing.

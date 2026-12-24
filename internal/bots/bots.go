@@ -51,9 +51,9 @@ type Deps struct {
 	Rulings rulings.Source
 	// Assessments is the store of the assessments posts. Nil turns them off.
 	Assessments assessments.Store
-	// LearnSecret is the bearer secret of the learn bot API. Empty turns
+	// CodexSecret is the bearer secret of the Codex bot API. Empty turns
 	// the assessments posts off.
-	LearnSecret string
+	CodexSecret string
 	Log         *slog.Logger
 }
 
@@ -113,7 +113,7 @@ func keyForge(d Deps) Bot {
 			}
 		},
 		Gateway: func(ctx context.Context, token string) error {
-			if d.Assessments == nil || d.LearnSecret == "" {
+			if d.Assessments == nil || d.CodexSecret == "" {
 				return gw.Run(ctx, token)
 			}
 
@@ -123,7 +123,7 @@ func keyForge(d Deps) Bot {
 			}
 
 			p := &assessments.Poster{
-				Secret:  d.LearnSecret,
+				Secret:  d.CodexSecret,
 				HTTP:    &http.Client{Timeout: 20 * time.Second},
 				Store:   d.Assessments,
 				Discord: rest,

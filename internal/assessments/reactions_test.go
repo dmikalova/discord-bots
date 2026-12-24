@@ -23,7 +23,7 @@ func TestBotReactions(t *testing.T) {
 
 	var reported []string
 
-	api := learnAPI(t, &list, []string{"g1"}, &reported)
+	api := codexAPI(t, &list, []string{"g1"}, &reported)
 	st := &fakeStore{posts: map[string]map[string]store.Post{}}
 	dc := &fakeDiscord{guilds: []string{"g1"}, forums: map[string]string{"g1": "forum1"}}
 	p := &Poster{URL: api.URL, Secret: "s", Store: st, Discord: dc,
@@ -55,7 +55,7 @@ func TestBotReactions(t *testing.T) {
 func TestReact(t *testing.T) {
 	var got []verdict
 
-	learn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	Codex := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer s" {
 			http.Error(w, "no", http.StatusUnauthorized)
 
@@ -80,14 +80,14 @@ func TestReact(t *testing.T) {
 
 		_, _ = io.WriteString(w, `{"status":"draft"}`)
 	}))
-	t.Cleanup(learn.Close)
+	t.Cleanup(Codex.Close)
 
 	st := &fakeStore{posts: map[string]map[string]store.Post{"g1": {
 		"r1": {RulingID: "r1", ThreadID: "t1", Open: true, Revision: 2, Step: "editor"},
 		"r2": {RulingID: "r2", ThreadID: "t2", Open: false, Revision: 1, Step: "judge"},
 	}}}
 	dc := &fakeDiscord{}
-	p := &Poster{VerdictURL: learn.URL, Secret: "s", Store: st, Discord: dc,
+	p := &Poster{VerdictURL: Codex.URL, Secret: "s", Store: st, Discord: dc,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ctx := context.Background()
 

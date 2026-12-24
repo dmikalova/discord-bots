@@ -1,6 +1,6 @@
 // Package rulings shows the published rulings of a card in Discord: a select
 // menu under a card answer, and the embed of the ruling that a person picks.
-// The rulings come from the rulings feed of learn.keyforge.cards.
+// The rulings come from the rulings feed of codex.keyforge.cards.
 package rulings
 
 import (

@@ -65,31 +65,31 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   off an endpoint that accepts a bad signature.
 - **Answer in 3 seconds.** Discord drops a slow interaction. Do not call a
   slow service before the answer. Send a deferred answer for slow work.
-- **Assessments only in servers that an admin turns on.** keyforge-learn
+- **Assessments only in servers that an admin turns on.** Codex
   keeps the switch of each server (`/rulings/servers`). Once a minute the
   Gateway instance posts the servers of the bot to `POST
-  /api/bot/assessments`of learn with`LEARN_BOT_SECRET`, and gets back the
+  /api/bot/assessments`of Codex with`CODEX_BOT_SECRET`, and gets back the
   servers that are on and the waiting rulings. It sends the ETag of the last
   answer, and on a 304 it keeps that answer. It posts at most 10 waiting
   rulings in the forum named `assessments` of each server that is on, and
   closes a post when its ruling stops waiting. Without the secret the posts
   are off.
-- **Verdicts from reactions go to learn.** A reaction to the first message
+- **Verdicts from reactions go to Codex.** A reaction to the first message
   of an open post (✅ judge, 🏁 editor, ❌ changes) goes to `POST
-  /api/bot/verdict` of learn. Learn finds the login user of the Discord
+  /api/bot/verdict` of Codex. Codex finds the login user of the Discord
   account and checks the role. The bot removes a refused reaction. The bot
   needs Pin Messages and Manage Messages in the forum.
-- **A reaction stays while its verdict holds.** Learn lists the verdicts
+- **A reaction stays while its verdict holds.** Codex lists the verdicts
   from reactions on the newest revision of each waiting ruling. After an
   edit or a take-back on the site, the bot removes each reaction without a
   verdict, and the removal takes back nothing (`prune`).
 - **Each open post has the reviewers who opted in as members.** A judge or
-  an editor turns it on in the learn review queue (default off), because
-  Discord notifies each add. Learn sends their Discord accounts
+  an editor turns it on in the Codex review queue (default off), because
+  Discord notifies each add. Codex sends their Discord accounts
   (`followers`). The bot adds them to each new post, and to each open post
   when the list changes. The bot opens again each open post that Discord
   archived (`wake`).
-- **The first message attaches the card images.** Learn sends the image
+- **The first message attaches the card images.** Codex sends the image
   URLs. The bot uploads at most 10, and an edit replaces them.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments

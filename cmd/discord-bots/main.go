@@ -94,7 +94,7 @@ func run() error {
 			Settings:    db,
 			Rulings:     feed,
 			Assessments: db,
-			LearnSecret: cfg.LearnSecret,
+			CodexSecret: cfg.CodexSecret,
 			Log:         log,
 		}),
 		cfg.Tokens,

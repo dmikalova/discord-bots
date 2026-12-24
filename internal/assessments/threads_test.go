@@ -30,7 +30,7 @@ func TestFollowWakeImages(t *testing.T) {
 
 	var reported []string
 
-	api := learnAPI(t, &list, []string{"g1"}, &reported)
+	api := codexAPI(t, &list, []string{"g1"}, &reported)
 	st := &fakeStore{posts: map[string]map[string]store.Post{}}
 	dc := &fakeDiscord{guilds: []string{"g1"}, forums: map[string]string{"g1": "forum1"}}
 	p := &Poster{URL: api.URL, Secret: "s", Store: st, Discord: dc,

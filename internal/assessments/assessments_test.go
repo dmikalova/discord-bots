@@ -236,7 +236,7 @@ func items(ids ...string) []Item {
 				Cards: []string{
 					"Card " + id,
 				},
-				URL: "https://learn.keyforge.cards/rulings/review/" + id,
+				URL: "https://Codex.keyforge.cards/rulings/review/" + id,
 			},
 		)
 	}
@@ -244,12 +244,12 @@ func items(ids ...string) []Item {
 	return out
 }
 
-// learnAPI answers like the learn bot API. Each server in on is on. It
+// codexAPI answers like the Codex bot API. Each server in on is on. It
 // records the server names of the last report.
-// followers are the judges and editors that the fake learn API sends.
+// followers are the judges and editors that the fake Codex API sends.
 var followers = []string{"u-judge", "u-editor"}
 
-func learnAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *httptest.Server {
+func codexAPI(t *testing.T, list *[]Item, on []string, reported *[]string) *httptest.Server {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +303,7 @@ func TestPosterOnce(t *testing.T) {
 	var reported []string
 
 	// g1 is on and has the forum, g2 is on with no forum, g3 is off.
-	api := learnAPI(t, &list, []string{"g1", "g2"}, &reported)
+	api := codexAPI(t, &list, []string{"g1", "g2"}, &reported)
 	st := &fakeStore{posts: map[string]map[string]store.Post{}}
 	dc := &fakeDiscord{
 		guilds: []string{"g1", "g2", "g3"},
@@ -524,7 +524,7 @@ func TestTitleAndBody(t *testing.T) {
 }
 
 // TestSyncNotModified checks that the poster sends the ETag of the last
-// answer and keeps that answer when learn answers 304.
+// answer and keeps that answer when Codex answers 304.
 func TestSyncNotModified(t *testing.T) {
 	var tags []string
 

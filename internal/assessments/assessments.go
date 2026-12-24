@@ -7,7 +7,7 @@
 // servers that are on and the waiting rulings. Each server keeps at most
 // MaxOpen open posts. A post closes when its ruling stops waiting, and opens
 // again if the ruling waits again. A judge or an editor gives a verdict on
-// the learn site, or with a reaction to the first message of a post: see
+// the Codex site, or with a reaction to the first message of a post: see
 // React.
 package assessments
 
@@ -54,11 +54,11 @@ const (
 	// maxGuilds is the most servers that one Discord request lists. The
 	// bot is in far fewer.
 	maxGuilds = 200
-	// maxBody bounds the learn answer.
+	// maxBody bounds the Codex answer.
 	maxBody = 8 << 20
 )
 
-// Item is one ruling that waits for a review, as the learn API gives it.
+// Item is one ruling that waits for a review, as the Codex API gives it.
 type Item struct {
 	ID        string   `json:"id"`
 	Kind      string   `json:"kind"`
@@ -165,20 +165,20 @@ type Discord interface {
 
 // Poster keeps the forum posts in step with the waiting rulings.
 type Poster struct {
-	// URL is the learn bot API. Empty is DefaultURL.
+	// URL is the Codex bot API. Empty is DefaultURL.
 	URL string
-	// VerdictURL is the learn bot API of the verdicts. Empty is
+	// VerdictURL is the Codex bot API of the verdicts. Empty is
 	// DefaultVerdictURL.
 	VerdictURL string
-	// Secret is the bearer secret of the learn bot API.
+	// Secret is the bearer secret of the Codex bot API.
 	Secret  string
 	HTTP    *http.Client
 	Store   Store
 	Discord Discord
 	Log     *slog.Logger
 
-	// lastTag and last are the ETag and the answer of the last learn
-	// answer. Learn answers 304 with no body while the answer stays the
+	// lastTag and last are the ETag and the answer of the last Codex
+	// answer. Codex answers 304 with no body while the answer stays the
 	// same, which saves the transfer of each poll. Only Once uses them.
 	lastTag string
 	last    answer
@@ -216,7 +216,7 @@ func (p *Poster) Run(ctx context.Context) error {
 	}
 }
 
-// Once brings the posts of every enabled server in step with the learn API.
+// Once brings the posts of every enabled server in step with the Codex API.
 func (p *Poster) Once(ctx context.Context) error {
 	mine, err := p.Discord.UserGuilds(maxGuilds, "", "", false)
 	if err != nil {
@@ -245,7 +245,7 @@ func (p *Poster) Once(ctx context.Context) error {
 }
 
 // openRulings returns the rulings of the open posts in the servers of the
-// bot: learn gives the status of each one that no longer waits.
+// bot: Codex gives the status of each one that no longer waits.
 func (p *Poster) openRulings(ctx context.Context, mine []*discordgo.UserGuild) ([]string, error) {
 	open := []string{}
 
@@ -265,7 +265,7 @@ func (p *Poster) openRulings(ctx context.Context, mine []*discordgo.UserGuild) (
 	return open, nil
 }
 
-// answer is the answer of the learn API: the servers with the assessments
+// answer is the answer of the Codex API: the servers with the assessments
 // on, the waiting rulings, and the status of each open ruling that no
 // longer waits.
 type answer struct {
@@ -273,13 +273,13 @@ type answer struct {
 	Items   []Item            `json:"items"`
 	Closed  map[string]string `json:"closed"`
 	// Followers are the Discord accounts of the judges and the editors who
-	// opted in on learn. Each open post has them as members, so that it shows
+	// opted in on Codex. Each open post has them as members, so that it shows
 	// in their lists.
 	Followers []string `json:"followers"`
 }
 
 // sync posts the servers of the bot and the rulings of its open posts to
-// learn, and returns the servers with the assessments on and the answer.
+// Codex, and returns the servers with the assessments on and the answer.
 func (p *Poster) sync(
 	ctx context.Context, mine []*discordgo.UserGuild, open []string,
 ) ([]string, answer, error) {
@@ -309,7 +309,7 @@ func (p *Poster) sync(
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, answer{}, fmt.Errorf("make the learn request: %w", err)
+		return nil, answer{}, fmt.Errorf("make the Codex request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+p.Secret)
@@ -321,12 +321,12 @@ func (p *Poster) sync(
 
 	resp, err := p.client().Do(req)
 	if err != nil {
-		return nil, answer{}, fmt.Errorf("read the learn API: %w", err)
+		return nil, answer{}, fmt.Errorf("read the Codex API: %w", err)
 	}
 
 	if resp.StatusCode == http.StatusNotModified {
 		if err := resp.Body.Close(); err != nil {
-			return nil, answer{}, fmt.Errorf("close the learn answer: %w", err)
+			return nil, answer{}, fmt.Errorf("close the Codex answer: %w", err)
 		}
 
 		return p.last.Servers, p.last, nil
@@ -334,19 +334,19 @@ func (p *Poster) sync(
 
 	var out answer
 
-	// The learn API sends about 1 KB for each waiting ruling.
+	// The Codex API sends about 1 KB for each waiting ruling.
 	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&out)
 
 	if err := resp.Body.Close(); err != nil {
-		return nil, answer{}, fmt.Errorf("close the learn answer: %w", err)
+		return nil, answer{}, fmt.Errorf("close the Codex answer: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, answer{}, fmt.Errorf("read the learn API: status %d", resp.StatusCode)
+		return nil, answer{}, fmt.Errorf("read the Codex API: status %d", resp.StatusCode)
 	}
 
 	if decodeErr != nil {
-		return nil, answer{}, fmt.Errorf("parse the learn API: %w", decodeErr)
+		return nil, answer{}, fmt.Errorf("parse the Codex API: %w", decodeErr)
 	}
 
 	p.lastTag, p.last = resp.Header.Get("ETag"), out
