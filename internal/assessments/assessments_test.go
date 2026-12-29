@@ -22,9 +22,13 @@ import (
 
 type fakeStore struct {
 	posts map[string]map[string]store.Post
+	// reads counts the calls of Posts.
+	reads int
 }
 
 func (f *fakeStore) Posts(_ context.Context, g string) (map[string]store.Post, error) {
+	f.reads++
+
 	out := map[string]store.Post{}
 	maps.Copy(out, f.posts[g])
 
@@ -558,5 +562,71 @@ func TestSyncNotModified(t *testing.T) {
 
 	if !slices.Equal(tags, []string{"", `"a1"`}) {
 		t.Errorf("If-None-Match = %q, want none and then the ETag", tags)
+	}
+}
+
+// TestPostsAreKept checks that the poster reads the posts of a server from
+// the store only at the start and after a new Codex answer, and that a save
+// reaches the kept posts.
+func TestPostsAreKept(t *testing.T) {
+	fs := &fakeStore{posts: map[string]map[string]store.Post{
+		"g1": {"r1": {RulingID: "r1", ThreadID: "t1", Open: true}},
+	}}
+	p := &Poster{Store: fs}
+
+	for range 3 {
+		posts, err := p.postsOf(t.Context(), "g1")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(posts) != 1 || !posts["r1"].Open {
+			t.Fatalf("posts = %+v", posts)
+		}
+
+		// A copy for the caller: a change to it does not reach the kept posts.
+		delete(posts, "r1")
+	}
+
+	if fs.reads != 1 {
+		t.Errorf("store reads = %d, want 1", fs.reads)
+	}
+
+	if err := p.savePost(
+		t.Context(),
+		"g1",
+		store.Post{RulingID: "r2", ThreadID: "t2"},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	posts, err := p.postsOf(t.Context(), "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(posts) != 2 || posts["r2"].ThreadID != "t2" || fs.reads != 1 ||
+		len(fs.posts["g1"]) != 2 {
+		t.Errorf("after a save: posts = %+v, store reads = %d", posts, fs.reads)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", `"a1"`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"servers": []string{"g1"}})
+	}))
+	t.Cleanup(srv.Close)
+
+	p.URL, p.Secret, p.HTTP = srv.URL, "s", srv.Client()
+
+	if _, _, err := p.sync(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := p.postsOf(t.Context(), "g1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if fs.reads != 2 {
+		t.Errorf("store reads after a new answer = %d, want 2", fs.reads)
 	}
 }

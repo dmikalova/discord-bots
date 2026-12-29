@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -183,6 +184,11 @@ type Poster struct {
 	lastTag string
 	last    answer
 
+	// posts are the posts of each server by ruling ID, as the store has
+	// them. A run with no change then reads nothing from the database. Only
+	// Once uses them.
+	posts map[string]map[string]store.Post
+
 	// dropped are the refused reactions that the bot removed, so that their
 	// removal events take back nothing.
 	mu      sync.Mutex
@@ -250,7 +256,7 @@ func (p *Poster) openRulings(ctx context.Context, mine []*discordgo.UserGuild) (
 	open := []string{}
 
 	for _, g := range mine {
-		posts, err := p.Store.Posts(ctx, g.ID)
+		posts, err := p.postsOf(ctx, g.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -263,6 +269,40 @@ func (p *Poster) openRulings(ctx context.Context, mine []*discordgo.UserGuild) (
 	}
 
 	return open, nil
+}
+
+// postsOf returns a copy of the posts of a server by ruling ID. It reads the
+// store only for a server that it does not keep.
+func (p *Poster) postsOf(ctx context.Context, guildID string) (map[string]store.Post, error) {
+	if posts, ok := p.posts[guildID]; ok {
+		return maps.Clone(posts), nil
+	}
+
+	posts, err := p.Store.Posts(ctx, guildID)
+	if err != nil {
+		return nil, err
+	}
+
+	if p.posts == nil {
+		p.posts = map[string]map[string]store.Post{}
+	}
+
+	p.posts[guildID] = posts
+
+	return maps.Clone(posts), nil
+}
+
+// savePost writes a post to the store, then to the kept posts.
+func (p *Poster) savePost(ctx context.Context, guildID string, post store.Post) error {
+	if err := p.Store.SavePost(ctx, guildID, post); err != nil {
+		return err
+	}
+
+	if posts, ok := p.posts[guildID]; ok {
+		posts[post.RulingID] = post
+	}
+
+	return nil
 }
 
 // answer is the answer of the Codex API: the servers with the assessments
@@ -351,6 +391,10 @@ func (p *Poster) sync(
 
 	p.lastTag, p.last = resp.Header.Get("ETag"), out
 
+	// A new answer is when the posts change. Read them again, so that a
+	// write of another instance during a rollout shows.
+	p.posts = nil
+
 	return out.Servers, out, nil
 }
 
@@ -364,7 +408,7 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 		return err
 	}
 
-	posts, err := p.Store.Posts(ctx, guildID)
+	posts, err := p.postsOf(ctx, guildID)
 	if err != nil {
 		return err
 	}
@@ -460,7 +504,7 @@ func (p *Poster) create(
 	p.react(th.ID, "", it.Step)
 	p.follow(th.ID, followers)
 
-	return p.Store.SavePost(ctx, guildID, store.Post{
+	return p.savePost(ctx, guildID, store.Post{
 		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision,
 		Digest: postDigest(it, followers),
 		Pinned: p.pin(th.ID), Step: it.Step,
@@ -522,7 +566,7 @@ func (p *Poster) refresh(
 
 		post.Pinned = true
 
-		return p.Store.SavePost(ctx, guildID, post)
+		return p.savePost(ctx, guildID, post)
 	}
 
 	if post.Step != it.Step {
@@ -594,7 +638,7 @@ func (p *Poster) refresh(
 
 	post.Revision, post.Digest = it.Revision, d
 
-	return p.Store.SavePost(ctx, guildID, post)
+	return p.savePost(ctx, guildID, post)
 }
 
 // closeNotes are the last messages of a post by the status of its ruling.
@@ -633,7 +677,7 @@ func (p *Poster) close(ctx context.Context, guildID string, post store.Post, sta
 
 	post.Open = false
 
-	return p.Store.SavePost(ctx, guildID, post)
+	return p.savePost(ctx, guildID, post)
 }
 
 func (p *Poster) reopen(
@@ -654,7 +698,7 @@ func (p *Poster) reopen(
 	}
 
 	post.Open = true
-	if err := p.Store.SavePost(ctx, guildID, post); err != nil {
+	if err := p.savePost(ctx, guildID, post); err != nil {
 		return err
 	}
 
