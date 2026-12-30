@@ -5,11 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/dmikalova/discord-bots/internal/store"
 )
+
+// imageRetry is the wait after a card image that failed for a reason that may
+// pass (a 5xx answer or a network failure). A dead image server must not make
+// an edit of the first message each run.
+const imageRetry = time.Hour
+
+// partialMark ends the body part of the digest of a post whose images are
+// partial: the text is written and the images wait for imageRetry.
+const partialMark = "~"
 
 // aligner brings one existing post in step with a ruling.
 type aligner struct {
@@ -27,12 +37,23 @@ type aligner struct {
 	// What differs from the post.
 	old, renaming, tags, body, diff, follow, pin, note bool
 
+	// live is true for a post that stays open and waits for a review.
+	live bool
 	// complete is false while a rename waits. unarchived is true once the
 	// bot opened the archived post for its edits.
 	complete, unarchived bool
-	// rearchive is true when finish archives an opened post again. stale is
-	// true when the body waits for a card image that failed to load.
-	rearchive, stale bool
+	// rearchive is true when finish archives an opened post again.
+	rearchive bool
+	// touched is true once the aligner made a call to Discord.
+	touched bool
+}
+
+// alignResult is the post after align, whether it is in the new layout in
+// full, and whether align made a call to Discord.
+type alignResult struct {
+	Post     store.Post
+	Complete bool
+	Touched  bool
 }
 
 // align brings an existing post in step with a ruling: the title, the tags,
@@ -40,11 +61,11 @@ type aligner struct {
 // a new revision. It writes only what differs from the digest of the post, so
 // that an unchanged post costs no call. An archived post is opened for the
 // edits and archived again, never locked. It saves the progress, also when a
-// call fails. complete is false while a rename waits.
+// call fails. Complete is false while a rename waits.
 func (p *Poster) align(
 	ctx context.Context, guildID string, tags map[string]string, post store.Post, it Item,
 	followers []string, archived bool,
-) (store.Post, bool, error) {
+) (alignResult, error) {
 	return p.alignWith(ctx, guildID, tags, post, it, followers, archived, archived)
 }
 
@@ -53,7 +74,7 @@ func (p *Poster) align(
 func (p *Poster) alignWith(
 	ctx context.Context, guildID string, tags map[string]string, post store.Post, it Item,
 	followers []string, archived, rearchive bool,
-) (store.Post, bool, error) {
+) (alignResult, error) {
 	a := &aligner{
 		p: p, guildID: guildID, post: post, it: it, followers: followers, archived: archived,
 		rearchive: rearchive,
@@ -65,7 +86,7 @@ func (p *Poster) alignWith(
 	a.plan()
 
 	if !a.due() {
-		return post, a.complete, nil
+		return alignResult{Post: post, Complete: a.complete}, nil
 	}
 
 	return a.finish(ctx, a.run(ctx))
@@ -74,20 +95,22 @@ func (p *Poster) alignWith(
 // plan finds what differs between the post and the ruling.
 func (a *aligner) plan() {
 	ended := a.it.Outcome != ""
-	live := !a.archived && !ended
+	// A post that an edit leaves open is alive, also when it was archived.
+	a.live = !ended && (!a.archived || !a.rearchive)
+	partial := a.have[partBody] == a.want[partBody]+partialMark
 
 	a.old = a.post.Format < FormatVersion
 	a.complete = a.have[partTitle] == a.want[partTitle]
 	a.renaming = !a.complete && a.p.canRename(a.th)
 	a.tags = a.have[partTags] != a.want[partTags]
-	a.body = a.have[partBody] != a.want[partBody]
+	a.body = a.have[partBody] != a.want[partBody] && (!partial || a.p.imageDue(a.th))
 	a.diff = a.have[partDiff] != a.want[partDiff]
 	// Nobody follows, pins or notes a post that ended or sits archived.
-	a.follow = live && a.have[partFollowers] != a.want[partFollowers]
-	a.pin = live && !a.post.Pinned && a.p.pinDue(a.th)
-	a.note = live && a.post.Revision != 0 && a.post.Revision != a.it.Revision
+	a.follow = a.live && a.have[partFollowers] != a.want[partFollowers]
+	a.pin = a.live && !a.post.Pinned && a.p.pinDue(a.th)
+	a.note = a.live && a.post.Revision != 0 && a.post.Revision != a.it.Revision
 
-	if !live {
+	if !a.live {
 		a.have[partFollowers] = a.want[partFollowers]
 	}
 }
@@ -137,6 +160,8 @@ func (a *aligner) editThread(context.Context) error {
 	}
 
 	if a.archived || a.renaming || a.tags {
+		a.touched = true
+
 		_, err := a.p.Discord.ChannelEditComplex(a.th, patch, noRetry)
 		if err != nil {
 			return fmt.Errorf("edit the post: %w", a.p.limited(a.th, err))
@@ -156,6 +181,8 @@ func (a *aligner) editThread(context.Context) error {
 	}
 
 	if a.old {
+		a.touched = true
+
 		if err := a.p.dropBotReactions(a.th); err != nil {
 			return err
 		}
@@ -164,33 +191,50 @@ func (a *aligner) editThread(context.Context) error {
 	return nil
 }
 
+// editBody writes the first message. A card image that is gone for good (a 4xx
+// answer) is left out. When an image fails for a reason that may pass, the
+// message keeps the images that it has, and the body part of the digest gets
+// partialMark: the next try is after imageRetry, and a new text goes out at
+// once.
 func (a *aligner) editBody(ctx context.Context) error {
 	if !a.body {
 		return nil
 	}
 
-	files, imagesOK := a.p.cardFiles(ctx, a.it)
+	files, transient := a.p.cardFiles(ctx, a.it)
+	partial := a.have[partBody] == a.want[partBody]+partialMark
+
+	if transient && partial {
+		// The retry failed again, and the text is written: wait another hour.
+		a.p.markImages(a.th)
+
+		return nil
+	}
+
 	body, comps := Body(a.it), components(a.it)
 
 	edit := &discordgo.MessageEdit{
 		Channel: a.th, ID: a.th, Content: &body, Components: &comps, AllowedMentions: noMentions(),
 	}
 
-	// A failed image keeps the images that the message has, and the body stays
-	// stale so that a later run loads them again.
-	if imagesOK {
+	if !transient {
 		edit.Files, edit.Attachments = files, keep(files)
 	}
 
-	_, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry)
-	if err != nil {
+	a.touched = true
+
+	if _, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry); err != nil {
 		return fmt.Errorf("edit the first message: %w", a.p.limited(a.th, err))
 	}
 
-	if imagesOK {
-		a.have[partBody] = a.want[partBody]
+	if transient {
+		a.have[partBody] = a.want[partBody] + partialMark
+
+		a.p.markImages(a.th)
 	} else {
-		a.stale = true
+		a.have[partBody] = a.want[partBody]
+
+		delete(a.p.imageTried, a.th)
 	}
 
 	return nil
@@ -200,6 +244,8 @@ func (a *aligner) editDiff(context.Context) error {
 	if !a.diff {
 		return nil
 	}
+
+	a.touched = true
 
 	id, err := a.p.diffMessage(a.th, a.post.DiffID, DiffBody(a.it))
 	a.post.DiffID = id
@@ -215,12 +261,16 @@ func (a *aligner) editDiff(context.Context) error {
 
 func (a *aligner) addMembers(context.Context) error {
 	if a.follow {
+		a.touched = true
+
 		a.p.follow(a.th, a.followers)
 
 		a.have[partFollowers] = a.want[partFollowers]
 	}
 
 	if a.pin {
+		a.touched = true
+
 		a.post.Pinned = a.p.tryPin(a.th)
 	}
 
@@ -231,6 +281,8 @@ func (a *aligner) noteRevision(context.Context) error {
 	if !a.note {
 		return nil
 	}
+
+	a.touched = true
 
 	id, err := a.p.reviseNote(a.guildID, a.th, a.post.NoteID, a.it)
 	if err != nil {
@@ -244,9 +296,11 @@ func (a *aligner) noteRevision(context.Context) error {
 
 // finish archives the post again, never locked, and saves the progress. The
 // revision and the layout version are saved only when every step worked.
-func (a *aligner) finish(ctx context.Context, err error) (store.Post, bool, error) {
+func (a *aligner) finish(ctx context.Context, err error) (alignResult, error) {
 	if a.unarchived && a.rearchive {
 		yes := true
+
+		a.touched = true
 
 		_, aerr := a.p.Discord.ChannelEditComplex(
 			a.th,
@@ -264,7 +318,7 @@ func (a *aligner) finish(ctx context.Context, err error) (store.Post, bool, erro
 	if err == nil {
 		post.Revision = a.it.Revision
 
-		if a.complete && !a.stale {
+		if a.complete {
 			post.Format = FormatVersion
 		}
 	}
@@ -273,5 +327,5 @@ func (a *aligner) finish(ctx context.Context, err error) (store.Post, bool, erro
 		err = errors.Join(err, serr)
 	}
 
-	return post, a.complete && !a.stale && err == nil, err
+	return alignResult{Post: post, Complete: a.complete && err == nil, Touched: a.touched}, err
 }

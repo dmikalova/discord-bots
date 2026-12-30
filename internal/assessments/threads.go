@@ -3,6 +3,7 @@ package assessments
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -67,9 +68,10 @@ func (p *Poster) wake(threadID string, active map[string]bool) error {
 }
 
 // cardFiles downloads the card images of a ruling, at most maxImages. An
-// image that fails to load is left out, and ok is false: the caller must not
-// replace the images that the message has with fewer.
-func (p *Poster) cardFiles(ctx context.Context, it Item) (files []*discordgo.File, ok bool) {
+// image that fails to load is left out. A 4xx answer is final: the image is
+// gone. A 5xx answer or a network failure is transient: the caller must not
+// replace the images that the message has with fewer, and tries again later.
+func (p *Poster) cardFiles(ctx context.Context, it Item) (files []*discordgo.File, transient bool) {
 	urls := it.Images
 	if len(urls) > maxImages {
 		urls = urls[:maxImages]
@@ -82,6 +84,10 @@ func (p *Poster) cardFiles(ctx context.Context, it Item) (files []*discordgo.Fil
 		if err != nil {
 			p.Log.Warn("load a card image", "url", u, "error", err)
 
+			if !imageGone(err) {
+				transient = true
+			}
+
 			continue
 		}
 
@@ -90,7 +96,19 @@ func (p *Poster) cardFiles(ctx context.Context, it Item) (files []*discordgo.Fil
 		files = append(files, f)
 	}
 
-	return files, len(files) == len(urls)
+	return files, transient
+}
+
+// imageStatusError is an answer of the image server that is not 200.
+type imageStatusError struct{ code int }
+
+func (e *imageStatusError) Error() string { return fmt.Sprintf("get the image: status %d", e.code) }
+
+// imageGone reports a 4xx answer: the image does not come back.
+func imageGone(err error) bool {
+	var se *imageStatusError
+
+	return errors.As(err, &se) && se.code >= 400 && se.code < 500
 }
 
 func (p *Poster) cardFile(ctx context.Context, url string) (*discordgo.File, error) {
@@ -107,7 +125,7 @@ func (p *Poster) cardFile(ctx context.Context, url string) (*discordgo.File, err
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get the image: status %d", resp.StatusCode)
+		return nil, &imageStatusError{code: resp.StatusCode}
 	}
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImage))

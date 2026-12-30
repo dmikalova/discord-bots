@@ -104,10 +104,14 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   server, open ones first: title, first message with the button, diff
   message, tags, and it removes every ✅ 🏁 ❌ reaction, also the votes of people (the
   bot needs Manage Messages, and logs once if Discord refuses). An old closed
-  post of a ruling that waits again is rewritten before its new thread starts.
+  post of a ruling that waits again (the old bot closed on a changes request)
+  opens in place as the open post of that ruling, with no new thread. Only a
+  post closed in the new layout gets a new thread.
   A thread that Discord does not know any more (404, code 10003) counts as
-  closed. A failed card image keeps the images that the message has, and the
-  body is tried again on a later run. A closed
+  closed. A card image with a 4xx answer is left out for good. A 5xx or network
+  failure keeps the images that the message has and tries again once an hour.
+  A thread that Discord refuses for good (403, codes 50001, 50013, 50083) on an
+  old post, or on a close, is given up: closed, and logged. A closed
   post is opened, edited and archived again in the same run, not locked. The
   ended ruling of a closed post comes from Codex through `legacy`.
 - **Never wait for a Discord rate limit.** Discord allows 2 renames of a

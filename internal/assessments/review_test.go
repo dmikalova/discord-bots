@@ -33,7 +33,7 @@ func errLimit(wait time.Duration) error {
 
 // oldClosed puts closed posts of the old layout in the store: the rulings
 // r1..rn in the threads t1..tn, each with an ended ruling in Codex.
-func oldClosed(t *testing.T, e *env, n int) {
+func oldClosed(t *testing.T, e *env, n int, images ...string) {
 	e.st.posts["g1"] = map[string]store.Post{}
 
 	for i := 1; i <= n; i++ {
@@ -43,14 +43,16 @@ func oldClosed(t *testing.T, e *env, n int) {
 			ThreadID: fmt.Sprintf("t%d", i),
 			Digest:   "a:b:c",
 		}
-		e.codex.ended[id] = ended(item(id), "published")
+		end := ended(item(id), "published")
+		end.Images = images
+		e.codex.ended[id] = end
 	}
 
 	e.dc.n = n
 	e.once(t) // the first run learns that the server has a forum
 }
 
-func TestOldClosedPostThatWaitsAgainIsRewrittenFirst(t *testing.T) {
+func TestOldClosedPostThatWaitsAgainOpensInPlace(t *testing.T) {
 	e := newEnv(t)
 	e.st.posts["g1"] = map[string]store.Post{
 		"r1": {RulingID: "r1", ThreadID: "t1", Digest: "a:b:c"},
@@ -60,24 +62,30 @@ func TestOldClosedPostThatWaitsAgainIsRewrittenFirst(t *testing.T) {
 
 	e.once(t)
 
-	// The old thread: opened with the rename, edited, archived again, not
-	// locked. Then the new thread.
+	// One edit opens, unlocks, renames and tags the thread, and it stays open.
+	// No new thread starts.
 	if !slices.Equal(e.dc.edits, []string{
 		"t1 name=✏️ New: Card r1 archived=false locked=false tags=[tag-New]",
-		"t1 archived=true",
-	}) || len(e.dc.bodies) != 1 || len(e.dc.reacts) != 3 ||
-		!slices.Equal(e.dc.started, []string{"forum1 ✏️ New: Card r1"}) {
+	}) || len(e.dc.bodies) != 1 || len(e.dc.reacts) != 3 || len(e.dc.started) != 0 {
 		t.Fatalf("edits %v bodies %v reacts %v started %v",
 			e.dc.edits, e.dc.bodies, e.dc.reacts, e.dc.started)
 	}
 
-	if post := e.st.posts["g1"]["r1"]; post.ThreadID != "t2" || !post.Open ||
-		post.Format != FormatVersion {
-		t.Errorf("post %+v", post)
+	post := e.st.posts["g1"]["r1"]
+	if post.ThreadID != "t1" || !post.Open || post.Format != FormatVersion || !post.Pinned ||
+		!slices.Equal(e.dc.joins, []string{"t1 u-judge", "t1 u-editor"}) {
+		t.Errorf("post %+v joins %v", post, e.dc.joins)
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Errorf("calls for the reopened post: %d", e.dc.calls)
 	}
 }
 
-func TestOldClosedPostWaitsForItsRename(t *testing.T) {
+func TestOldClosedPostWaitsForItsRenameAndAPlace(t *testing.T) {
 	e := newEnv(t)
 	e.st.posts["g1"] = map[string]store.Post{
 		"r1": {RulingID: "r1", ThreadID: "t1", Digest: "a:b:c"},
@@ -88,16 +96,127 @@ func TestOldClosedPostWaitsForItsRename(t *testing.T) {
 
 	e.once(t)
 
-	// No call, no new thread: the old thread would stay in the old layout.
-	if e.dc.calls != 0 {
+	// No call, no new thread: the post opens when its rename can go out.
+	if e.dc.calls != 0 || e.st.posts["g1"]["r1"].Open {
 		t.Fatalf("edits %v started %v", e.dc.edits, e.dc.started)
 	}
 
 	e.now = e.now.Add(renameWindow)
 	e.once(t)
 
-	if len(e.dc.started) != 1 || e.st.posts["g1"]["r1"].ThreadID != "t2" {
+	if !e.st.posts["g1"]["r1"].Open || len(e.dc.started) != 0 {
 		t.Errorf("started %v post %+v", e.dc.started, e.st.posts["g1"]["r1"])
+	}
+
+	// With MaxOpen posts open there is no place: it opens when one closes.
+	e = newEnv(t)
+	e.codex.items = items("r0", "r1", "r2", "r3", "r4")
+	e.once(t)
+
+	e.st.posts["g1"]["old"] = store.Post{RulingID: "old", ThreadID: "t90", Digest: "a:b:c"}
+	e.codex.items = append(e.codex.items, item("old"))
+	e.p.posts = nil
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 || e.st.posts["g1"]["old"].Open {
+		t.Errorf("no place: edits %v started %v", e.dc.edits, e.dc.started)
+	}
+}
+
+func errForbidden(code int) error {
+	return &discordgo.RESTError{
+		Response: &http.Response{StatusCode: http.StatusForbidden},
+		Message:  &discordgo.APIErrorMessage{Code: code},
+	}
+}
+
+func TestLockedOldPostIsGivenUp(t *testing.T) {
+	e := newEnv(t)
+
+	var logs strings.Builder
+
+	e.p.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	// The old closed post of r1 is locked, and its ruling waits again: the
+	// ruling gets a new thread, which replaces the row.
+	e.st.posts["g1"] = map[string]store.Post{
+		"r1": {RulingID: "r1", ThreadID: "t1", Digest: "a:b:c"},
+		"r2": {RulingID: "r2", ThreadID: "t2", Digest: "a:b:c"},
+	}
+	e.dc.n = 2
+	e.dc.editErr["t1"] = errForbidden(50083)
+	e.dc.editErr["t2"] = errForbidden(50013)
+	e.codex.ended["r2"] = ended(item("r2"), "published")
+	e.codex.items = items("r1")
+
+	e.once(t) // the first run learns the server
+
+	e.once(t)
+
+	post := e.st.posts["g1"]["r1"]
+	if !post.Open || post.ThreadID != "t3" || len(e.dc.started) != 1 {
+		t.Errorf("r1 %+v started %v", post, e.dc.started)
+	}
+
+	if p := e.st.posts["g1"]["r2"]; p.Open || p.Format != FormatVersion {
+		t.Errorf("r2 %+v", p)
+	}
+
+	if strings.Count(logs.String(), "give up on a post") != 2 {
+		t.Errorf("log %q", logs.String())
+	}
+
+	// No more tries.
+	delete(e.dc.editErr, "t1")
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 || strings.Count(logs.String(), "give up on a post") != 2 {
+		t.Errorf("calls %d", e.dc.calls)
+	}
+}
+
+func TestCloseOfALockedPostGoesOn(t *testing.T) {
+	e := newEnv(t)
+
+	var list []Item
+	for i := range 6 {
+		list = append(list, item(fmt.Sprintf("r%d", i)))
+	}
+
+	e.codex.items = list
+	e.once(t)
+
+	// The post t1 is locked, and its ruling ended.
+	e.dc.editErr["t1"] = errForbidden(50013)
+	e.codex.items = list[1:]
+	e.codex.ended["r0"] = ended(list[0], "published")
+	e.dc.reset()
+	e.once(t)
+
+	// The post is closed in the store, and its place goes to the next ruling.
+	if e.st.posts["g1"]["r0"].Open || len(e.dc.started) != 1 {
+		t.Errorf("post %+v started %v", e.st.posts["g1"]["r0"], e.dc.started)
+	}
+}
+
+func TestPlain404IsNoDeletedThread(t *testing.T) {
+	e := newEnv(t)
+	e.codex.items = items("r1")
+	e.once(t)
+
+	// A 404 without the code of an unknown channel is an error, not a delete.
+	e.dc.editErr["t1"] = &discordgo.RESTError{
+		Response: &http.Response{StatusCode: http.StatusNotFound},
+	}
+
+	it := item("r1")
+	it.Approvals = 1
+	e.codex.items = []Item{it}
+
+	if err := e.p.Once(t.Context()); err == nil || !e.st.posts["g1"]["r1"].Open {
+		t.Errorf("err %v post %+v", err, e.st.posts["g1"]["r1"])
 	}
 }
 
@@ -122,9 +241,9 @@ func TestDeletedThreadFreesItsPlace(t *testing.T) {
 	e.dc.reset()
 	e.once(t)
 
-	// The post closes, and its place goes to the next ruling.
+	// The post is given up, and its ruling gets a new thread in its place.
 	post := e.st.posts["g1"]["r0"]
-	if post.Open || post.ThreadID != "t1" || len(e.dc.started) != 1 {
+	if !post.Open || post.ThreadID == "t1" || len(e.dc.started) != 1 {
 		t.Errorf("post %+v started %v", post, e.dc.started)
 	}
 
@@ -180,14 +299,14 @@ func TestBlockedRenameCostsNoBatchSlot(t *testing.T) {
 	}
 }
 
-func TestImageFailureKeepsTheImages(t *testing.T) {
-	var broken atomic.Bool
+// imageServer answers each image with the status in code, or with an image
+// for 200.
+func imageServer(t *testing.T, code *atomic.Int32) *httptest.Server {
+	t.Helper()
 
-	broken.Store(true)
-
-	images := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if broken.Load() {
-			http.Error(w, "no", http.StatusInternalServerError)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if c := int(code.Load()); c != http.StatusOK {
+			http.Error(w, "no", c)
 
 			return
 		}
@@ -195,32 +314,95 @@ func TestImageFailureKeepsTheImages(t *testing.T) {
 		w.Header().Set("Content-Type", "image/webp")
 		_, _ = io.WriteString(w, "webp")
 	}))
-	t.Cleanup(images.Close)
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+func TestImageGoneIsFinal(t *testing.T) {
+	var code atomic.Int32
+
+	code.Store(http.StatusNotFound)
+
+	images := imageServer(t, &code)
 
 	e := newEnv(t)
 	it := item("r1")
 	it.Images = []string{images.URL + "/a.webp", images.URL + "/b.webp"}
 	e.codex.items = []Item{it}
 
-	// The thread starts without its images, and the body waits.
+	// The thread starts with the images that loaded, and the body is done.
 	e.once(t)
 
 	if len(e.dc.starts[0].Files) != 0 {
 		t.Fatalf("files %v", e.dc.starts[0].Files)
 	}
 
-	// A run with images still broken edits the body, and keeps what the
-	// message has: no files, no attachments.
 	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Errorf("calls for a gone image: %d", e.dc.calls)
+	}
+}
+
+func TestImageServerDownBacksOff(t *testing.T) {
+	var code atomic.Int32
+
+	code.Store(http.StatusInternalServerError)
+
+	images := imageServer(t, &code)
+
+	e := newEnv(t)
+	it := item("r1")
+	it.Images = []string{images.URL + "/a.webp", images.URL + "/b.webp"}
+	e.codex.items = []Item{it}
+
+	// The thread starts without its images.
+	e.once(t)
+
+	if len(e.dc.starts[0].Files) != 0 {
+		t.Fatalf("files %v", e.dc.starts[0].Files)
+	}
+
+	// Within the hour no edit and no download.
+	e.dc.reset()
+	e.now = e.now.Add(30 * time.Minute)
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("calls within the hour: %d", e.dc.calls)
+	}
+
+	// After the hour the images still fail: no edit, and the wait starts again.
+	e.now = e.now.Add(31 * time.Minute)
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("an edit that changes nothing: %d calls", e.dc.calls)
+	}
+
+	e.now = e.now.Add(10 * time.Minute)
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("calls while the wait runs: %d", e.dc.calls)
+	}
+
+	// A new text goes out at once, and keeps the images that the message has.
+	it.Answer = "A new text."
+	e.codex.items = []Item{it}
 	e.once(t)
 
 	if len(e.dc.edited) != 1 || e.dc.edited[0].Files != nil || e.dc.edited[0].Attachments != nil {
 		t.Fatalf("edited %+v", e.dc.edited)
 	}
 
-	// The images load: the edit replaces the attachments.
-	broken.Store(false)
+	// The images load after the next wait: the edit replaces the attachments.
+	code.Store(http.StatusOK)
+
 	e.dc.reset()
+	e.now = e.now.Add(imageRetry)
 	e.once(t)
 
 	if len(e.dc.edited) != 1 || len(e.dc.edited[0].Files) != 2 ||
@@ -228,12 +410,44 @@ func TestImageFailureKeepsTheImages(t *testing.T) {
 		t.Fatalf("edited %+v", e.dc.edited)
 	}
 
-	// Nothing more to do.
 	e.dc.reset()
 	e.once(t)
 
 	if e.dc.calls != 0 {
 		t.Errorf("calls %d", e.dc.calls)
+	}
+}
+
+func TestBrokenImagesStayInTheBatch(t *testing.T) {
+	var code atomic.Int32
+
+	code.Store(http.StatusInternalServerError)
+
+	images := imageServer(t, &code)
+
+	e := newEnv(t)
+	oldClosed(t, e, 4, images.URL+"/a.webp")
+
+	// The batch is 3 posts, and the images do not keep a post in it.
+	e.dc.reset()
+	e.once(t)
+
+	if len(e.dc.bodies) != MigrateBatch {
+		t.Fatalf("first batch: bodies %v", e.dc.bodies)
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if len(e.dc.bodies) != 1 {
+		t.Fatalf("second batch: bodies %v", e.dc.bodies)
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Errorf("calls after the migration: %d", e.dc.calls)
 	}
 }
 

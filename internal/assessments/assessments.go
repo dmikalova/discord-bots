@@ -218,7 +218,10 @@ type Poster struct {
 	// pinTried is the time of the last failed pin of each post. Only Once
 	// uses it. now is time.Now, or a test clock.
 	pinTried map[string]time.Time
-	now      func() time.Time
+	// imageTried is the time of the last card image that failed for a reason
+	// that may pass, for each post.
+	imageTried map[string]time.Time
+	now        func() time.Time
 
 	// pause is the time until which the poster leaves a thread or a forum
 	// alone, after Discord limited the rate.
@@ -724,7 +727,7 @@ func (p *Poster) create(
 	it Item, followers []string,
 ) (bool, error) {
 	ids := tagIDs(tags, Tags(it))
-	files, imagesOK := p.cardFiles(ctx, it)
+	files, transient := p.cardFiles(ctx, it)
 
 	th, err := p.Discord.ForumThreadStartComplex(
 		forum.ID,
@@ -749,9 +752,12 @@ func (p *Poster) create(
 	// The diff message and the followers come next.
 	want[partDiff], want[partFollowers] = "", ""
 
-	if !imagesOK {
-		// A card image failed to load: the next run writes the body again.
-		want[partBody] = ""
+	if transient {
+		// A card image failed for a reason that may pass: the body part says so,
+		// and a later run loads the images again.
+		want[partBody] += partialMark
+
+		p.markImages(th.ID)
 	}
 
 	post := store.Post{
@@ -764,7 +770,7 @@ func (p *Poster) create(
 		return true, err
 	}
 
-	_, _, err = p.align(ctx, guildID, tags, post, it, followers, false)
+	_, err = p.align(ctx, guildID, tags, post, it, followers, false)
 
 	return true, err
 }
@@ -789,6 +795,23 @@ func (p *Poster) pinDue(threadID string) bool {
 	t, ok := p.pinTried[threadID]
 
 	return !ok || p.clock().Sub(t) >= pinRetry
+}
+
+// imageDue reports whether a post may load its card images again: at most once
+// in imageRetry after a failure.
+func (p *Poster) imageDue(threadID string) bool {
+	t, ok := p.imageTried[threadID]
+
+	return !ok || p.clock().Sub(t) >= imageRetry
+}
+
+// markImages keeps the time of a failed image load.
+func (p *Poster) markImages(threadID string) {
+	if p.imageTried == nil {
+		p.imageTried = map[string]time.Time{}
+	}
+
+	p.imageTried[threadID] = p.clock()
 }
 
 // tryPin pins the first message of a post and keeps the time of a failure.
@@ -818,7 +841,21 @@ func unknownChannel(err error) bool {
 		return false
 	}
 
-	return re.Message == nil || re.Message.Code == discordgo.ErrCodeUnknownChannel
+	return re.Message != nil && re.Message.Code == discordgo.ErrCodeUnknownChannel
+}
+
+// The codes of a refusal that retries cannot fix: missing access, missing
+// permissions and an archived thread.
+var refusals = []int{50001, 50013, 50083}
+
+// forbidden reports whether Discord refused the bot for good on a thread, such
+// as a thread that a moderator locked.
+func forbidden(err error) bool {
+	var re *discordgo.RESTError
+
+	return errors.As(err, &re) && re.Response != nil &&
+		re.Response.StatusCode == http.StatusForbidden && re.Message != nil &&
+		slices.Contains(refusals, re.Message.Code)
 }
 
 // gone reports whether Discord answered 404: the message is already deleted.
@@ -944,16 +981,14 @@ func (p *Poster) close(
 	complete := false
 
 	if has {
-		var err error
-
 		outcome = e.Outcome
 
-		post, complete, err = p.alignWith(
-			ctx, guildID, tags, post, e, ans.Followers, archived, false,
-		)
+		res, err := p.alignWith(ctx, guildID, tags, post, e, ans.Followers, archived, false)
 		if err != nil {
 			return err
 		}
+
+		post, complete = res.Post, res.Complete
 	} else if archived {
 		no := false
 		if _, err := p.Discord.ChannelEditComplex(th,
@@ -997,7 +1032,7 @@ func (p *Poster) close(
 // that Codex sent. It returns the post as it is now.
 func (p *Poster) migrateClosed(
 	ctx context.Context, guildID string, tags map[string]string, post store.Post, ans answer,
-) (store.Post, error) {
+) (alignResult, error) {
 	e, ok := ans.Ended[post.RulingID]
 	if !ok {
 		// Codex does not know the ruling: nothing to rewrite, and no reason to
@@ -1007,19 +1042,8 @@ func (p *Poster) migrateClosed(
 
 		post.Format = FormatVersion
 
-		return post, p.savePost(ctx, guildID, post)
+		return alignResult{Post: post}, p.savePost(ctx, guildID, post)
 	}
 
-	return p.rewriteClosed(ctx, guildID, tags, post, e, ans.Followers)
-}
-
-// rewriteClosed brings a closed post in step with a ruling and archives it
-// again, not locked. It returns the post as it is now.
-func (p *Poster) rewriteClosed(
-	ctx context.Context, guildID string, tags map[string]string, post store.Post, it Item,
-	followers []string,
-) (store.Post, error) {
-	out, _, err := p.align(ctx, guildID, tags, post, it, followers, true)
-
-	return out, err
+	return p.align(ctx, guildID, tags, post, e, ans.Followers, true)
 }
