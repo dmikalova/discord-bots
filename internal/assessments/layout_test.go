@@ -1,10 +1,13 @@
 package assessments
 
 import (
+	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -46,6 +49,12 @@ func TestSourceLine(t *testing.T) {
 		{"address only in the text", "Press https://x/s", "", "**Source:** _[Press](https://x/s)_"},
 		{"not a web address", "Press", "javascript:x", "**Source:** _Press_"},
 		{"only an address", "", "https://x/s", "**Source:** _[https://x/s](https://x/s)_"},
+		{
+			"italic characters of the address",
+			"S",
+			"https://x/a_b*c~d",
+			"**Source:** _[S](https://x/a%5Fb%2Ac%7Ed)_",
+		},
 	}
 
 	for _, c := range cases {
@@ -120,7 +129,7 @@ func TestNewPostIsV2(t *testing.T) {
 	e.once(t)
 
 	ed := e.dc.edited
-	if len(ed) != 1 || *ed[0].Content != "" ||
+	if len(ed) != 1 || ed[0].Content != nil ||
 		ed[0].Flags != discordgo.MessageFlagsIsComponentsV2 ||
 		len(*ed[0].Components) != 3 ||
 		len(ed[0].Files) != 2 ||
@@ -173,7 +182,7 @@ func TestOpenClassicPostConverts(t *testing.T) {
 	e.once(t)
 
 	ed := e.dc.edited
-	if len(ed) != 1 || e.dc.v2Tries != 1 || *ed[0].Content != "" ||
+	if len(ed) != 1 || e.dc.v2Tries != 1 || ed[0].Content != nil ||
 		ed[0].Flags != discordgo.MessageFlagsIsComponentsV2 || len(*ed[0].Components) != 3 ||
 		len(ed[0].Files) != 1 || ed[0].Attachments == nil || bodyLayout(e, "r1") != layoutV2 {
 		t.Fatalf("edited %+v tries %d", ed, e.dc.v2Tries)
@@ -270,5 +279,165 @@ func TestEndedClassicPostConvertsOnEdit(t *testing.T) {
 	if err != nil || e.dc.v2Tries != 1 || len(e.dc.edited) != 1 ||
 		layoutOf(digestOf(res.Post)[partBody]) != layoutV2 {
 		t.Fatalf("edited %+v tries %d: %v", e.dc.edited, e.dc.v2Tries, err)
+	}
+}
+
+// A digest that starts with a hex digit is a classic post that nobody tried.
+func TestLayoutMarksAreNoHexDigits(t *testing.T) {
+	for _, c := range "0123456789abcdef" {
+		if l := layoutOf(string(c) + "123"); l != layoutClassic {
+			t.Errorf("%c: layout %v", c, l)
+		}
+	}
+
+	for i := range 200 {
+		h := hash(strings.Repeat("x", i))
+		if layoutOf(h) != layoutClassic ||
+			layoutOf(bodyPart(Item{Answer: h}, layoutClassic)) != layoutClassic {
+			t.Fatalf("hash %s", h)
+		}
+	}
+
+	it := item("r1")
+	if layoutOf(bodyPart(it, layoutV2)) != layoutV2 ||
+		layoutOf(bodyPart(it, layoutRefused)) != layoutRefused {
+		t.Error("marks do not read back")
+	}
+}
+
+// The fallback after a refusal sends the images again, with all their bytes.
+func TestRefusedConversionSendsTheImagesAgain(t *testing.T) {
+	var code atomic.Int32
+
+	code.Store(http.StatusOK)
+
+	images := imageServer(t, &code)
+
+	e := newEnv(t)
+	it := item("r1")
+	it.Images = []string{images.URL + "/a.webp", images.URL + "/b.webp"}
+	e.codex.items = []Item{it}
+	e.once(t)
+	classicPost(e, it)
+
+	e.dc.v2Err = errBadRequest()
+	e.dc.reset()
+	e.once(t)
+
+	// The refused try and the classic edit, 2 files each, 4 bytes each.
+	if e.dc.v2Tries != 1 || len(e.dc.edited) != 1 || len(e.dc.edited[0].Files) != 2 ||
+		!slices.Equal(e.dc.sizes, []int{4, 4, 4, 4}) || bodyLayout(e, "r1") != layoutRefused {
+		t.Fatalf("sizes %v edited %+v", e.dc.sizes, e.dc.edited)
+	}
+}
+
+// The edit that converts sends a content of null, and the edit of a V2 post
+// leaves the content out. Discord answers 400 to a V2 message with content.
+func TestV2EditsHaveNoContent(t *testing.T) {
+	e := newEnv(t)
+	it := item("r1")
+	e.codex.items = []Item{it}
+	e.once(t)
+	classicPost(e, it)
+
+	wire := func(s string) map[string]json.RawMessage {
+		t.Helper()
+
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(s), &m); err != nil {
+			t.Fatal(err)
+		}
+
+		return m
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if len(e.dc.wires) != 1 {
+		t.Fatalf("wires %v", e.dc.wires)
+	}
+
+	conv := wire(e.dc.wires[0])
+	if c, ok := conv["content"]; !ok || string(c) != "null" || string(conv["flags"]) != "32768" ||
+		!strings.Contains(string(conv["allowed_mentions"]), "parse") {
+		t.Errorf("conversion %s", e.dc.wires[0])
+	}
+
+	// The post is V2: the next edit leaves the content out.
+	e.dc.reset()
+	it.Answer = "A new text."
+	e.codex.items = []Item{it}
+	e.once(t)
+
+	if len(e.dc.wires) != 1 {
+		t.Fatalf("wires %v", e.dc.wires)
+	}
+
+	next := wire(e.dc.wires[0])
+	if _, ok := next["content"]; ok || string(next["flags"]) != "32768" {
+		t.Errorf("edit of a V2 post %s", e.dc.wires[0])
+	}
+}
+
+// The conversion would drop the images that the message has while they do not
+// load: it waits for the hourly retry, and goes out after one hour at the latest.
+func TestConversionWaitsForImages(t *testing.T) {
+	var code atomic.Int32
+
+	code.Store(http.StatusOK)
+
+	images := imageServer(t, &code)
+
+	e := newEnv(t)
+	it := item("r1")
+	it.Images = []string{images.URL + "/a.webp"}
+	e.codex.items = []Item{it}
+	e.once(t)
+	classicPost(e, it)
+
+	code.Store(http.StatusInternalServerError)
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("a conversion that drops the images: %d calls", e.dc.calls)
+	}
+
+	e.now = e.now.Add(30 * time.Minute)
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("calls within the hour: %d", e.dc.calls)
+	}
+
+	// The images load in time: the conversion keeps them.
+	code.Store(http.StatusOK)
+
+	e.now = e.now.Add(31 * time.Minute)
+	e.once(t)
+
+	if len(e.dc.edited) != 1 || len(e.dc.edited[0].Files) != 1 || bodyLayout(e, "r1") != layoutV2 {
+		t.Fatalf("edited %+v", e.dc.edited)
+	}
+
+	// Images that stay down: after the hour the edit goes out without them.
+	e2 := newEnv(t)
+	e2.codex.items = []Item{it}
+	code.Store(http.StatusOK)
+	e2.once(t)
+	classicPost(e2, it)
+
+	code.Store(http.StatusInternalServerError)
+	e2.dc.reset()
+	e2.once(t)
+
+	e2.now = e2.now.Add(imageRetry)
+	e2.once(t)
+
+	if len(e2.dc.edited) != 1 || len(e2.dc.edited[0].Files) != 0 ||
+		bodyLayout(e2, "r1") != layoutV2 ||
+		!strings.HasSuffix(digestOf(e2.st.posts["g1"]["r1"])[partBody], partialMark) {
+		t.Fatalf("edited %+v digest %s", e2.dc.edited, e2.st.posts["g1"]["r1"].Digest)
 	}
 }

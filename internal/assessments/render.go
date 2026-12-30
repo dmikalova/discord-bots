@@ -303,7 +303,24 @@ var (
 	mdChars = strings.NewReplacer(
 		`\`, `\\`, `[`, `\[`, `]`, `\]`, `_`, `\_`, `*`, `\*`, "`", "\\`", `~`, `\~`, `|`, `\|`,
 	)
-	urlChars = strings.NewReplacer("(", "%28", ")", "%29", " ", "%20", ">", "%3E", "<", "%3C")
+	urlChars = strings.NewReplacer(
+		"(",
+		"%28",
+		")",
+		"%29",
+		" ",
+		"%20",
+		">",
+		"%3E",
+		"<",
+		"%3C",
+		"_",
+		"%5F",
+		"*",
+		"%2A",
+		"~",
+		"%7E",
+	)
 )
 
 // sourceText strips the links that Codex may leave in the source text: a
@@ -554,7 +571,7 @@ const (
 // The digest prefixes of the layouts. A classic message has none.
 const (
 	v2Mark      = "v"
-	refusedMark = "c"
+	refusedMark = "k"
 )
 
 // layoutOf reads the layout from the body part of a digest.

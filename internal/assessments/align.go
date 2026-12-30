@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -25,8 +26,11 @@ const partialMark = "~"
 // aligner brings one existing post in step with a ruling.
 type aligner struct {
 	p         *Poster
-	layout    layout // the layout of the first message
-	wanted    layout // the layout that the digest wants
+	files     []*discordgo.File // the card images that loaded
+	transient bool              // an image failed for a reason that may pass
+	deferred  bool              // the body waits for the image retry
+	layout    layout            // the layout of the first message
+	wanted    layout            // the layout that the digest wants
 	guildID   string
 	post      store.Post
 	it        Item
@@ -96,6 +100,7 @@ func (p *Poster) alignWith(
 
 	a.want = wantDigest(it, a.ids, followers, a.wanted)
 	a.plan()
+	a.load(ctx)
 
 	if !a.due() {
 		return alignResult{Post: post, Complete: a.complete}, nil
@@ -120,7 +125,8 @@ func (a *aligner) plan() {
 	a.complete = a.have[partTitle] == a.want[partTitle]
 	a.renaming = !a.complete && a.p.canRename(a.th)
 	a.tags = a.have[partTags] != a.want[partTags]
-	a.body = a.have[partBody] != a.want[partBody] && (!partial || a.p.imageDue(a.th))
+	a.body = a.have[partBody] != a.want[partBody] && (!partial || a.p.imageDue(a.th)) &&
+		!a.p.bodyWaits(a.th)
 	a.diff = a.have[partDiff] != a.want[partDiff]
 	// Nobody follows, pins or notes a post that ended or sits archived.
 	a.follow = a.live && a.have[partFollowers] != a.want[partFollowers]
@@ -142,8 +148,11 @@ func (a *aligner) due() bool {
 		return false
 	}
 
-	return forceOpen || a.old || a.renaming || a.tags || a.body || a.diff || a.follow || a.pin ||
-		a.note || a.post.Revision != a.it.Revision
+	return forceOpen || a.old && !a.deferred || a.renaming || a.tags || a.body || a.diff ||
+		a.follow ||
+		a.pin ||
+		a.note ||
+		a.post.Revision != a.it.Revision
 }
 
 func (a *aligner) run(ctx context.Context) error {
@@ -217,20 +226,12 @@ func (a *aligner) editThread(context.Context) error {
 // message keeps the images that it has, and the body part of the digest gets
 // partialMark: the next try is after imageRetry, and a new text goes out at
 // once.
-func (a *aligner) editBody(ctx context.Context) error {
+func (a *aligner) editBody(context.Context) error {
 	if !a.body {
 		return nil
 	}
 
-	files, transient := a.p.cardFiles(ctx, a.it)
-	partial := a.have[partBody] == a.want[partBody]+partialMark
-
-	if transient && partial {
-		// The retry failed again, and the text is written: wait another hour.
-		a.p.markImages(a.th)
-
-		return nil
-	}
+	files, transient := a.files, a.transient
 
 	// A classic message that the bot did not try yet becomes V2 with this edit,
 	// which it needed anyway. A refusal (400) gives the classic edit at once.
@@ -268,6 +269,8 @@ func (a *aligner) editBody(ctx context.Context) error {
 		delete(a.p.imageTried, a.th)
 	}
 
+	delete(a.p.deferredAt, a.th)
+
 	return nil
 }
 
@@ -276,10 +279,17 @@ func (a *aligner) editBody(ctx context.Context) error {
 // loaded: an image that failed comes with the retry. A classic edit keeps the
 // images that the message has when a download failed.
 func (a *aligner) sendBody(files []*discordgo.File, transient bool, l layout) error {
+	// A refused try sent the readers: each send reads them from the start.
+	rewind(files)
+
 	edit := a.bodyEdit(files, l == layoutV2)
 
 	if !transient || l == layoutV2 {
 		edit.Files, edit.Attachments = files, keep(files)
+	}
+
+	if l == layoutV2 && a.layout == layoutClassic {
+		return a.p.convert(edit)
 	}
 
 	_, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry)
@@ -379,7 +389,8 @@ func (a *aligner) finish(ctx context.Context, err error) (alignResult, error) {
 			post.NoteID = ""
 		}
 
-		if a.complete {
+		// A post that waits for its body is not migrated yet.
+		if a.complete && !a.deferred {
 			post.Format = FormatVersion
 		}
 	}
@@ -399,8 +410,9 @@ func (a *aligner) bodyEdit(files []*discordgo.File, v2 bool) *discordgo.MessageE
 	edit := &discordgo.MessageEdit{Channel: a.th, ID: a.th, AllowedMentions: noMentions()}
 
 	if v2 {
-		empty, comps := "", componentsV2(a.it, files)
-		edit.Content, edit.Components = &empty, &comps
+		// A V2 message has no content: the field stays out of the edit.
+		comps := componentsV2(a.it, files)
+		edit.Components = &comps
 		edit.Flags = discordgo.MessageFlagsIsComponentsV2
 
 		return edit
@@ -410,4 +422,80 @@ func (a *aligner) bodyEdit(files []*discordgo.File, v2 bool) *discordgo.MessageE
 	edit.Content, edit.Components = &body, &comps
 
 	return edit
+}
+
+// rewind puts the readers of the files at their start.
+func rewind(files []*discordgo.File) {
+	for _, f := range files {
+		if s, ok := f.Reader.(io.Seeker); ok {
+			_, _ = s.Seek(0, io.SeekStart)
+		}
+	}
+}
+
+// convertEdit is the edit that turns a classic message into one of Components
+// V2. Discord wants the content null: the field is sent, and never left out.
+type convertEdit struct {
+	Content         *string                           `json:"content"`
+	Flags           discordgo.MessageFlags            `json:"flags"`
+	Components      *[]discordgo.MessageComponent     `json:"components"`
+	AllowedMentions *discordgo.MessageAllowedMentions `json:"allowed_mentions,omitempty"`
+	Attachments     *[]*discordgo.MessageAttachment   `json:"attachments,omitempty"`
+}
+
+// convert sends the edit that turns the first message into one of V2, with the
+// same bucket and options as ChannelMessageEditComplex.
+func (p *Poster) convert(m *discordgo.MessageEdit) error {
+	payload := convertEdit{
+		Flags: discordgo.MessageFlagsIsComponentsV2, Components: m.Components,
+		AllowedMentions: m.AllowedMentions, Attachments: m.Attachments,
+	}
+	endpoint := discordgo.EndpointChannelMessage(m.Channel, m.ID)
+	bucket := discordgo.EndpointChannelMessage(m.Channel, "")
+
+	if len(m.Files) == 0 {
+		_, err := p.Discord.RequestWithBucketID(
+			http.MethodPatch,
+			endpoint,
+			payload,
+			bucket,
+			noRetry,
+		)
+
+		return err
+	}
+
+	contentType, body, err := discordgo.MultipartBodyWithJSON(payload, m.Files)
+	if err != nil {
+		return fmt.Errorf("encode the edit: %w", err)
+	}
+
+	_, err = p.Discord.RequestRaw(http.MethodPatch, endpoint, contentType, body, bucket, 0, noRetry)
+
+	return err
+}
+
+// load downloads the card images before anything opens the thread. A V2 edit
+// sends the images again: while they do not load, it would drop the ones that
+// the message has, so it waits for the hourly retry, one hour at most. A retry
+// of a post that already has its text, and fails again, writes nothing.
+func (a *aligner) load(ctx context.Context) {
+	if a.p.bodyWaits(a.th) && a.have[partBody] != a.want[partBody] {
+		a.deferred = true
+	}
+
+	if !a.body {
+		return
+	}
+
+	a.files, a.transient = a.p.cardFiles(ctx, a.it)
+
+	switch {
+	case a.transient && a.have[partBody] == a.want[partBody]+partialMark:
+		a.p.markImages(a.th)
+
+		a.body = false
+	case a.transient && a.layout != layoutRefused && a.p.deferBody(a.th):
+		a.body, a.deferred = false, true
+	}
 }

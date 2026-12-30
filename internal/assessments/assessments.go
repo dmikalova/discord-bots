@@ -182,6 +182,15 @@ type Discord interface {
 		guildID string,
 		options ...discordgo.RequestOption,
 	) (*discordgo.ThreadsList, error)
+	// RequestWithBucketID and RequestRaw send the edit that converts a message
+	// to V2, which needs a content of null.
+	RequestWithBucketID(
+		method, urlStr string, data any, bucketID string, options ...discordgo.RequestOption,
+	) ([]byte, error)
+	RequestRaw(
+		method, urlStr, contentType string, b []byte, bucketID string, sequence int,
+		options ...discordgo.RequestOption,
+	) ([]byte, error)
 }
 
 // noRetry makes a request return a rate limit error at once. discordgo would
@@ -222,6 +231,8 @@ type Poster struct {
 	// imageTried is the time of the last card image that failed for a reason
 	// that may pass, for each post.
 	imageTried map[string]time.Time
+	// deferredAt is the time that a V2 edit of a post first waited for its images.
+	deferredAt map[string]time.Time
 	now        func() time.Time
 
 	// pause is the time until which the poster leaves a thread or a forum
@@ -1085,4 +1096,36 @@ func (p *Poster) migrateClosed(
 	}
 
 	return p.align(ctx, guildID, tags, post, e, ans.Followers, true)
+}
+
+// deferBody keeps a V2 edit back while the card images do not load: the edit
+// would drop the images that the message has. The edit waits for the hourly
+// image retry, and goes out after one hour at the latest. It reports whether
+// the edit waits.
+func (p *Poster) deferBody(threadID string) bool {
+	t, ok := p.deferredAt[threadID]
+	if ok && p.clock().Sub(t) >= imageRetry {
+		delete(p.deferredAt, threadID)
+
+		return false
+	}
+
+	if !ok {
+		if p.deferredAt == nil {
+			p.deferredAt = map[string]time.Time{}
+		}
+
+		p.deferredAt[threadID] = p.clock()
+	}
+
+	p.markImages(threadID)
+
+	return true
+}
+
+// bodyWaits reports a V2 edit that waits for the next image retry.
+func (p *Poster) bodyWaits(threadID string) bool {
+	_, ok := p.deferredAt[threadID]
+
+	return ok && !p.imageDue(threadID)
 }

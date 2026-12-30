@@ -160,8 +160,16 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   sets the flag, empties the content and sends the components and the files,
   and a classic post of a ruling that ended or a migrated one tries it on the
   edit that it needs anyway. A 400 answer makes the same run send the classic
-  edit, and a `c` at the start of the body part of the digest stops every
-  later try. Any other failure is no refusal. An unchanged classic post makes
+  edit, and a `k` at the start of the body part of the digest stops every
+  later try (the marks `v` and `k` are no hex digits, so a hash never starts
+  with one). The conversion edit sends `"content": null` (Discord answers 400
+  to a V2 message with content), through `RequestWithBucketID` or
+  `RequestRaw` with the bucket and options of `ChannelMessageEditComplex`; the
+  edit of a post that is V2 leaves the content out. Each send rewinds the
+  file readers, so that the fallback uploads the whole images. A V2 edit
+  sends the images again, so it waits while a download fails, for the hourly
+  retry and one hour at the most, and the post stays unmigrated until it goes
+  out. Any other failure is no refusal. An unchanged classic post makes
   no call.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments

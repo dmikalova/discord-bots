@@ -88,6 +88,10 @@ type fakeDiscord struct {
 	// v2Err fails each edit that sets the V2 flag, and v2Tries counts them.
 	v2Err   error
 	v2Tries int
+	// wires are the JSON payloads of the edits, sizes the bytes that each file
+	// sent: a reader that a first send drained sends 0.
+	wires []string
+	sizes []int
 	// locked are the threads that a moderator locked, as Channel tells.
 	locked map[string]bool
 	// strict makes the second reaction removal and the second member add of a
@@ -188,6 +192,12 @@ func (f *fakeDiscord) ChannelMessageDelete(ch, id string, _ ...discordgo.Request
 func (f *fakeDiscord) ChannelMessageEditComplex(
 	m *discordgo.MessageEdit, _ ...discordgo.RequestOption,
 ) (*discordgo.Message, error) {
+	f.drain(m.Files)
+
+	if wire, err := json.Marshal(m); err == nil {
+		f.wires = append(f.wires, string(wire))
+	}
+
 	if err := f.bodyErr[m.Channel]; err != nil {
 		return nil, err
 	}
@@ -354,6 +364,7 @@ func (f *fakeDiscord) reset() {
 	f.started, f.startTags, f.starts, f.sent, f.sentFull, f.deleted = nil, nil, nil, nil, nil, nil
 	f.edits, f.bodies, f.edited, f.pins, f.reacts, f.joins, f.files = nil, nil, nil, nil, nil, nil, nil
 	f.calls, f.adds, f.removals, f.v2Tries = 0, 0, 0, 0
+	f.wires, f.sizes = nil, nil
 }
 
 // item is a waiting ruling.

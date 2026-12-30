@@ -393,9 +393,24 @@ func TestImageServerDownBacksOff(t *testing.T) {
 		t.Fatalf("calls while the wait runs: %d", e.dc.calls)
 	}
 
-	// A new text goes out at once, and keeps the images that the message has.
+	// A V2 edit would drop the images that the message has: a new text waits
+	// for the image retry, and goes out after one hour at the latest.
 	it.Answer = "A new text."
 	e.codex.items = []Item{it}
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("a V2 edit that drops the images: %d calls", e.dc.calls)
+	}
+
+	e.now = e.now.Add(30 * time.Minute)
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("calls while the edit waits: %d", e.dc.calls)
+	}
+
+	e.now = e.now.Add(31 * time.Minute)
 	e.once(t)
 
 	// A V2 message names its images in the gallery: the edit carries the files
@@ -436,8 +451,38 @@ func TestBrokenImagesStayInTheBatch(t *testing.T) {
 	e := newEnv(t)
 	oldClosed(t, e, 4, images.URL+"/a.webp")
 
-	// The batch is 3 posts, and the images do not keep a post in it.
+	// The first batch renames 3 posts. The images do not keep a post in the batch:
+	// the next run takes the fourth.
 	e.dc.reset()
+	e.once(t)
+
+	if len(e.dc.edits) != 6 {
+		t.Fatalf("first batch: edits %v", e.dc.edits)
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if len(e.dc.edits) != 2 || !strings.HasPrefix(e.dc.edits[0], "t4 name=") {
+		t.Fatalf("second batch: edits %v", e.dc.edits)
+	}
+
+	// The conversion to V2 would drop the images that the posts have: no body
+	// goes out while the images fail, and nothing opens the threads for it.
+	if len(e.dc.bodies) != 0 {
+		t.Fatalf("bodies while the images fail: %v", e.dc.bodies)
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Fatalf("calls while the bodies wait: %d", e.dc.calls)
+	}
+
+	// An hour later the images still fail: the bodies go out in a batch of 3,
+	// without images, and the fourth follows.
+	e.now = e.now.Add(imageRetry)
 	e.once(t)
 
 	if len(e.dc.bodies) != MigrateBatch {
