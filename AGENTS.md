@@ -98,9 +98,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   the first message. The bot deletes the note of the revision before it, and
   edits, deletes or sends the diff message with the revision.
 - **There are no emoji votes.** The verdicts are given on the Codex site only.
-  The bot adds no reaction and reads none (no Gateway reaction intent). The
-  `step` column of `assessment_posts` is unused: drop it by hand with
-  `mage db:apply`, because CI refuses a destructive plan.
+  The bot adds no reaction and reads none (no Gateway reaction intent).
 - **Old posts get rewritten.** `assessment_posts.format` is the layout
   version (`FormatVersion`, 2). Each run rewrites at most 3 older posts in a
   server, open ones first: title, first message with the button, diff
