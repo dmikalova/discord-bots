@@ -103,15 +103,6 @@ table "assessment_posts" {
     default = ""
   }
 
-  // UNUSED since the emoji votes went away. The bot neither reads nor writes
-  // it. Dropping it is a destructive plan that CI refuses: drop it by hand
-  // with `mage db:apply`, then delete this column.
-  column "step" {
-    type    = text
-    null    = false
-    default = ""
-  }
-
   // The hash of the title and the first message of the post. A change of
   // either edits the post.
   column "digest" {
