@@ -700,8 +700,12 @@ func digestOf(post store.Post) [parts]string {
 }
 
 // wantDigest is the digest of what the post should show.
-func wantDigest(it Item, ids []string, followers []string) [parts]string {
+func wantDigest(it Item, ids []string, followers []string, v2 bool) [parts]string {
 	body := Body(it)
+	if v2 {
+		body = BodyV2(it)
+	}
+
 	if len(it.Images) > 0 {
 		body += "\n" + strings.Join(it.Images, "\n")
 	}
@@ -715,6 +719,9 @@ func wantDigest(it Item, ids []string, followers []string) [parts]string {
 	}
 
 	d[partBody] = hash(body + "\n" + it.URL)
+	if v2 {
+		d[partBody] = v2Mark + d[partBody]
+	}
 
 	if diff := DiffBody(it); diff != "" {
 		d[partDiff] = hash(diff)
@@ -740,8 +747,8 @@ func (p *Poster) create(
 			AppliedTags:         ids,
 		},
 		&discordgo.MessageSend{
-			Content:         Body(it),
-			Components:      components(it),
+			Components:      componentsV2(it, files),
+			Flags:           discordgo.MessageFlagsIsComponentsV2,
 			AllowedMentions: noMentions(),
 			Files:           files,
 		},
@@ -751,7 +758,7 @@ func (p *Poster) create(
 		return false, fmt.Errorf("start a post: %w", err)
 	}
 
-	want := wantDigest(it, ids, followers)
+	want := wantDigest(it, ids, followers, true)
 	// The diff message and the followers come next.
 	want[partDiff], want[partFollowers] = "", ""
 

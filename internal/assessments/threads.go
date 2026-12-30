@@ -118,7 +118,7 @@ func (p *Poster) cardFiles(ctx context.Context, it Item) (files []*discordgo.Fil
 		}
 
 		// Discord needs a unique name for each attachment.
-		f.Name = strconv.Itoa(i+1) + "-" + f.Name
+		f.Name = strconv.Itoa(i+1) + "-" + safeName(f.Name)
 		files = append(files, f)
 	}
 
@@ -186,4 +186,22 @@ func (p *Poster) client() *http.Client {
 	}
 
 	return http.DefaultClient
+}
+
+// safeName keeps the letters, digits, dots, dashes and underscores of a file
+// name, so that Discord does not change it and attachment://name finds it.
+func safeName(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '.',
+			r == '-',
+			r == '_':
+			return r
+		}
+
+		return '_'
+	}, name)
 }

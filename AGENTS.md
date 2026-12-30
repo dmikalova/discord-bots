@@ -78,8 +78,10 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   stays until it closes, and no new post starts until fewer than 5 are open.
   Without the secret the posts are off.
 - **A post mirrors the Codex review page.** The first message is plain
-  markdown (status line, notes, asks, similar record, title, text, source)
-  with a link button to the review page, no embed. A second message holds the
+  markdown (status line, then the label line right below it, a blank line,
+  title, text, and `**Source:** _[text](url)_` as one masked link) with a
+  link button to the review page, no embed. Codex may put the address or a
+  markdown link in `source`: the bot strips it so the link shows once. A second message holds the
   word diff of an edit. The title is `<emoji> <Kind>: <title>` while the ruling
   waits and `<emoji> <Outcome>: <title>` once it ended, at most 100
   characters. The forum tags (New, Edit, Delete, Withdraw, Merge, 1 approval,
@@ -146,6 +148,15 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   archived (`wake`).
 - **The first message attaches the card images.** Codex sends the image
   URLs. The bot uploads at most 10, and an edit replaces them.
+  A new post is **Components V2** (flag `1<<15`, empty content, 4000 text
+  characters): a text display, the button row, then a media gallery of
+  `attachment://<name>` items, so that the button sits above the images. A
+  classic message cannot turn into V2 on an edit (the docs say a V2 flag
+  never goes back, and nothing says an edit sets it), so the post keeps the
+  layout it was created with: a `v` at the start of the body part of the
+  digest marks V2, and classic posts keep the 2000-character text with the
+  button below the images. The diff and note messages stay classic. A V2
+  edit always sends the files that loaded, because the gallery names them.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments
   tables. Without the variable it skips.

@@ -24,6 +24,7 @@ const partialMark = "~"
 // aligner brings one existing post in step with a ruling.
 type aligner struct {
 	p         *Poster
+	v2        bool // the first message has the Components V2 layout
 	guildID   string
 	post      store.Post
 	it        Item
@@ -81,8 +82,9 @@ func (p *Poster) alignWith(
 		th:        post.ThreadID, ids: tagIDs(tags, Tags(it)),
 	}
 
-	a.want = wantDigest(it, a.ids, followers)
 	a.have = digestOf(post)
+	a.v2 = isV2(a.have[partBody])
+	a.want = wantDigest(it, a.ids, followers, a.v2)
 	a.plan()
 
 	if !a.due() {
@@ -220,13 +222,11 @@ func (a *aligner) editBody(ctx context.Context) error {
 		return nil
 	}
 
-	body, comps := Body(a.it), components(a.it)
+	edit := a.bodyEdit(files)
 
-	edit := &discordgo.MessageEdit{
-		Channel: a.th, ID: a.th, Content: &body, Components: &comps, AllowedMentions: noMentions(),
-	}
-
-	if !transient {
+	// The gallery of a V2 message names the files that it carries, so a V2 edit
+	// always sends the files that loaded: an image that failed comes with the retry.
+	if !transient || a.v2 {
 		edit.Files, edit.Attachments = files, keep(files)
 	}
 
@@ -351,4 +351,25 @@ func (a *aligner) finish(ctx context.Context, err error) (alignResult, error) {
 	}
 
 	return alignResult{Post: post, Complete: a.complete && err == nil, Touched: a.touched}, err
+}
+
+// bodyEdit is the edit of the first message, without the files. A classic
+// message has the text and the button, with the images above the button. A V2
+// message has no content: the components carry the text, the button and the
+// gallery of the images.
+func (a *aligner) bodyEdit(files []*discordgo.File) *discordgo.MessageEdit {
+	edit := &discordgo.MessageEdit{Channel: a.th, ID: a.th, AllowedMentions: noMentions()}
+
+	if a.v2 {
+		empty, comps := "", componentsV2(a.it, files)
+		edit.Content, edit.Components = &empty, &comps
+		edit.Flags = discordgo.MessageFlagsIsComponentsV2
+
+		return edit
+	}
+
+	body, comps := Body(a.it), components(a.it)
+	edit.Content, edit.Components = &body, &comps
+
+	return edit
 }

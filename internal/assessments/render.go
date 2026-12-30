@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -74,6 +75,8 @@ const (
 	maxAsk    = 200
 	maxEntry  = 200
 	maxSource = 200
+	// maxTextV2 is the limit of the text of a Components V2 message.
+	maxTextV2 = 4000
 )
 
 // kinds are the words of each change of a proposal.
@@ -243,42 +246,45 @@ func head(it Item) string {
 	return strings.Join(lines, "\n")
 }
 
-// Body is the first message of a post, within the Discord limit. A long
-// ruling text is cut, never the status line.
-func Body(it Item) string {
-	meta := []string{}
+// Body is the first message of a classic post, within the Discord limit. A
+// long ruling text is cut, never the status line.
+func Body(it Item) string { return body(it, maxMessage) }
+
+// BodyV2 is the text of the first message of a post of the Components V2
+// layout, within the limit of its text display.
+func BodyV2(it Item) string { return body(it, maxTextV2) }
+
+func body(it Item, limit int) string {
+	title := "**" + cut(entry(it), maxEntry) + "**"
+	if it.OriginalURL != "" {
+		title += "\nOriginal: <" + it.OriginalURL + ">"
+	}
+
+	// The label line sits right below the status line; a blank line follows it.
+	top := head(it) + "\n"
 
 	switch {
 	case it.StatusLabel != "" && it.Label != "":
-		meta = append(meta, "**"+it.StatusLabel+"** · "+it.Label)
+		top += "**" + it.StatusLabel + "** · " + it.Label + "\n"
 	case it.StatusLabel != "":
-		meta = append(meta, "**"+it.StatusLabel+"**")
+		top += "**" + it.StatusLabel + "**\n"
 	case it.Label != "":
-		meta = append(meta, it.Label)
+		top += it.Label + "\n"
 	}
 
-	meta = append(meta, "**"+cut(entry(it), maxEntry)+"**")
-
-	if it.OriginalURL != "" {
-		meta = append(meta, "Original: <"+it.OriginalURL+">")
-	}
+	top += "\n" + title + "\n"
 
 	text := it.Answer
 	if it.Question != "" {
 		text = "**Q:** " + it.Question + "\n**A:** " + it.Answer
 	}
 
-	tail := ""
-
-	if it.Source != "" {
-		tail = "\nSource: " + cut(it.Source, maxSource)
-		if it.SourceURL != "" {
-			tail += " <" + it.SourceURL + ">"
-		}
+	tail := sourceLine(it)
+	if tail != "" {
+		tail = "\n\n" + tail
 	}
 
-	top := head(it) + "\n\n" + strings.Join(meta, "\n") + "\n"
-	room := maxMessage - len(top) - len(tail)
+	room := limit - len(top) - len(tail)
 
 	switch {
 	case room <= 0:
@@ -287,7 +293,69 @@ func Body(it Item) string {
 		text = cut(text, room)
 	}
 
-	return cut(top+text+tail, maxMessage)
+	return cut(top+text+tail, limit)
+}
+
+var (
+	mdLink  = regexp.MustCompile(`\[([^\]]*)\]\(([^)\s]*)\)`)
+	angle   = regexp.MustCompile(`<https?://[^>\s]*>`)
+	bareURL = regexp.MustCompile(`https?://[^\s<>()\[\]]+`)
+	mdChars = strings.NewReplacer(
+		`\`, `\\`, `[`, `\[`, `]`, `\]`, `_`, `\_`, `*`, `\*`, "`", "\\`", `~`, `\~`, `|`, `\|`,
+	)
+	urlChars = strings.NewReplacer("(", "%28", ")", "%29", " ", "%20", ">", "%3E", "<", "%3C")
+)
+
+// sourceText strips the links that Codex may leave in the source text: a
+// markdown link keeps its text, an address in the text goes. It returns the
+// plain text and the first address that it found.
+func sourceText(src string) (text, found string) {
+	if m := mdLink.FindStringSubmatch(src); m != nil {
+		found = m[2]
+	}
+
+	src = mdLink.ReplaceAllString(src, "$1")
+
+	if found == "" {
+		found = strings.Trim(angle.FindString(src), "<>")
+	}
+
+	src = angle.ReplaceAllString(src, "")
+
+	if found == "" {
+		found = bareURL.FindString(src)
+	}
+
+	src = bareURL.ReplaceAllString(src, "")
+
+	return strings.Join(strings.Fields(src), " "), found
+}
+
+// sourceLine is the source of the ruling: one masked link in italics, or the
+// text alone without an address.
+func sourceLine(it Item) string {
+	text, found := sourceText(it.Source)
+
+	link := it.SourceURL
+	if link == "" {
+		link = found
+	}
+
+	if text == "" && link == "" {
+		return ""
+	}
+
+	if text == "" {
+		text = link
+	}
+
+	text = mdChars.Replace(cut(text, maxSource))
+
+	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") {
+		return "**Source:** _[" + text + "](" + urlChars.Replace(link) + ")_"
+	}
+
+	return "**Source:** _" + text + "_"
 }
 
 // ButtonLabel is the text of the link button of the first message.
@@ -465,4 +533,33 @@ func cutRunes(s string, n int) string {
 
 func noMentions() *discordgo.MessageAllowedMentions {
 	return &discordgo.MessageAllowedMentions{}
+}
+
+// v2Mark starts the body part of the digest of a post of the Components V2
+// layout. Discord does not let an edit turn a classic message into one of
+// Components V2 (and never back), so the layout of a post is the one it was
+// created with: this mark tells it.
+const v2Mark = "v"
+
+// isV2 reports whether the first message of the post has the V2 layout.
+func isV2(have string) bool { return strings.HasPrefix(have, v2Mark) }
+
+// componentsV2 is the first message of a V2 post: the text, the link button
+// and then the card images, which the files carry as attachments.
+func componentsV2(it Item, files []*discordgo.File) []discordgo.MessageComponent {
+	out := []discordgo.MessageComponent{discordgo.TextDisplay{Content: BodyV2(it)}}
+	out = append(out, components(it)...)
+
+	if len(files) == 0 {
+		return out
+	}
+
+	items := make([]discordgo.MediaGalleryItem, 0, len(files))
+	for _, f := range files {
+		items = append(items, discordgo.MediaGalleryItem{
+			Media: discordgo.UnfurledMediaItem{URL: "attachment://" + f.Name},
+		})
+	}
+
+	return append(out, discordgo.MediaGallery{Items: items})
 }

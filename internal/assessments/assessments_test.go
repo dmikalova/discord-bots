@@ -199,7 +199,7 @@ func (f *fakeDiscord) ChannelMessageEditComplex(
 		return nil, fmt.Errorf("an edit may mention people")
 	}
 
-	f.bodies = append(f.bodies, m.Channel+"/"+m.ID+" "+strings.SplitN(*m.Content, "\n", 2)[0])
+	f.bodies = append(f.bodies, m.Channel+"/"+m.ID+" "+strings.SplitN(editText(m), "\n", 2)[0])
 	f.edited = append(f.edited, m)
 	f.recordFiles(m.Channel, m.Files)
 
@@ -508,20 +508,26 @@ func TestCreate(t *testing.T) {
 	want := "Status: ●○ **1 of 2 approvals** · 3 revisions · approved by Alice\n" +
 		"> **dmikalova:** the open note\n" +
 		"⚠️ **Bob asked for changes:** his note\n" +
-		"Another record has 92% the same words: <https://x/similar>\n\n" +
-		"**Draft** · Edit Commentary\n**Card r1**\n**Q:** Q?\n**A:** A b.\n" +
-		"Source: Bad Penny Press <https://x/9>"
+		"Another record has 92% the same words: <https://x/similar>\n" +
+		"**Draft** · Edit Commentary\n\n**Card r1**\n**Q:** Q?\n**A:** A b.\n\n" +
+		"**Source:** _[Bad Penny Press](https://x/9)_"
 
 	msg := e.dc.starts[0]
-	if msg.Content != want {
-		t.Errorf("first message:\n%s\nwant:\n%s", msg.Content, want)
+	// The first message is Components V2: no content, the text, then the button.
+	if msg.Content != "" || msg.Flags != discordgo.MessageFlagsIsComponentsV2 {
+		t.Errorf("content %q flags %d", msg.Content, msg.Flags)
 	}
 
-	if len(msg.Components) != 1 {
+	if len(msg.Components) != 2 {
 		t.Fatalf("components %v", msg.Components)
 	}
 
-	row, ok := msg.Components[0].(discordgo.ActionsRow)
+	text, ok := msg.Components[0].(discordgo.TextDisplay)
+	if !ok || text.Content != want {
+		t.Errorf("first message:\n%s\nwant:\n%s", text.Content, want)
+	}
+
+	row, ok := msg.Components[1].(discordgo.ActionsRow)
 	if !ok || len(row.Components) != 1 {
 		t.Fatalf("components %v", msg.Components)
 	}
@@ -654,8 +660,8 @@ func TestChangesAskedStaysOpen(t *testing.T) {
 	}
 
 	if !strings.HasPrefix(e.dc.edited[0].Channel, "t1") ||
-		!strings.HasPrefix(*e.dc.edited[0].Content, "Status: ○○ **↩️ Changes asked**\n") {
-		t.Errorf("edited %q", *e.dc.edited[0].Content)
+		!strings.HasPrefix(editText(e.dc.edited[0]), "Status: ○○ **↩️ Changes asked**\n") {
+		t.Errorf("edited %q", editText(e.dc.edited[0]))
 	}
 }
 
@@ -1161,7 +1167,7 @@ func TestTitleAndBody(t *testing.T) {
 	m := item("r1")
 	m.Change, m.OriginalURL = "merge", "https://x/original"
 
-	if got := Body(m); got != "Status: ○○ **0 of 2 approvals**\n\n**Draft** · New Commentary\n"+
+	if got := Body(m); got != "Status: ○○ **0 of 2 approvals**\n**Draft** · New Commentary\n\n"+
 		"**Card r1**\nOriginal: <https://x/original>\nText r1" {
 		t.Errorf("merge body %q", got)
 	}
@@ -1175,7 +1181,7 @@ func TestTitleAndBody(t *testing.T) {
 
 	b := Body(big)
 	if len(b) > maxMessage || !strings.HasPrefix(b, "Status: ○○ **0 of 2 approvals**\n") ||
-		!strings.HasSuffix(b, "Source: Source <https://x/s>") || !strings.Contains(b, "…") ||
+		!strings.HasSuffix(b, "**Source:** _[Source](https://x/s)_") || !strings.Contains(b, "…") ||
 		strings.Contains(b, "D asked") {
 		t.Errorf("big body: %d bytes\n%s", len(b), b)
 	}
@@ -1333,4 +1339,22 @@ func TestNoReactionsAreAdded(t *testing.T) {
 	if len(e.dc.reacts) != 0 {
 		t.Errorf("reactions: %v", e.dc.reacts)
 	}
+}
+
+// editText is the text of an edit of the first message: the content of a
+// classic message, the text display of a V2 message.
+func editText(m *discordgo.MessageEdit) string {
+	if m.Content != nil && *m.Content != "" {
+		return *m.Content
+	}
+
+	if m.Components != nil {
+		for _, c := range *m.Components {
+			if t, ok := c.(discordgo.TextDisplay); ok {
+				return t.Content
+			}
+		}
+	}
+
+	return ""
 }
