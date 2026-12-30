@@ -86,6 +86,8 @@ type fakeDiscord struct {
 	// each removal of a reaction.
 	editErr, bodyErr, sendErr, archiveErr map[string]error
 	// v2Err fails each edit that sets the V2 flag, and v2Tries counts them.
+	// more are channels that GuildChannels lists besides the forum.
+	more    []*discordgo.Channel
 	v2Err   error
 	v2Tries int
 	// wires are the JSON payloads of the edits, sizes the bytes that each file
@@ -266,7 +268,7 @@ func (f *fakeDiscord) GuildChannels(
 		})
 	}
 
-	return out, nil
+	return append(out, f.more...), nil
 }
 
 func (f *fakeDiscord) ForumThreadStartComplex(
@@ -540,23 +542,30 @@ func TestCreate(t *testing.T) {
 		t.Errorf("content %q flags %d", msg.Content, msg.Flags)
 	}
 
-	if len(msg.Components) != 2 {
+	// One container with the accent of the state (one approval: teal).
+	box, ok := msg.Components[0].(discordgo.Container)
+	if len(msg.Components) != 1 || !ok || len(box.Components) != 2 || box.AccentColor == nil ||
+		*box.AccentColor != 0x1f9a9a {
 		t.Fatalf("components %v", msg.Components)
 	}
 
-	text, ok := msg.Components[0].(discordgo.TextDisplay)
+	text, ok := box.Components[0].(discordgo.TextDisplay)
 	if !ok || text.Content != want {
 		t.Errorf("first message:\n%s\nwant:\n%s", text.Content, want)
 	}
 
-	row, ok := msg.Components[1].(discordgo.ActionsRow)
+	row, ok := box.Components[1].(discordgo.ActionsRow)
 	if !ok || len(row.Components) != 1 {
 		t.Fatalf("components %v", msg.Components)
 	}
 
 	btn, ok := row.Components[0].(discordgo.Button)
-	if !ok || btn.Style != discordgo.LinkButton || btn.Label != "Open the review page" ||
-		btn.URL != it.URL || btn.CustomID != "" {
+	if !ok || btn.Style != discordgo.LinkButton ||
+		btn.Label != "Open this record in the Codex Manager" ||
+		btn.Emoji == nil ||
+		btn.Emoji.Name != "⚙️" ||
+		btn.URL != it.URL ||
+		btn.CustomID != "" {
 		t.Errorf("button %+v", btn)
 	}
 
@@ -822,7 +831,7 @@ func TestMigrateOpenPost(t *testing.T) {
 	}
 
 	// The migration converts the message to V2: the text, then the button.
-	if comps := *e.dc.edited[0].Components; len(comps) != 2 ||
+	if comps := innerComponents(*e.dc.edited[0].Components); len(comps) != 2 ||
 		layoutOf(digestOf(post)[partBody]) != layoutV2 {
 		t.Errorf("button missing: %v", comps)
 	}
@@ -1373,7 +1382,7 @@ func editText(m *discordgo.MessageEdit) string {
 	}
 
 	if m.Components != nil {
-		for _, c := range *m.Components {
+		for _, c := range innerComponents(*m.Components) {
 			if t, ok := c.(discordgo.TextDisplay); ok {
 				return t.Content
 			}
@@ -1381,4 +1390,16 @@ func editText(m *discordgo.MessageEdit) string {
 	}
 
 	return ""
+}
+
+// innerComponents is the components of the container of a V2 message, or the
+// components themselves of a classic one.
+func innerComponents(comps []discordgo.MessageComponent) []discordgo.MessageComponent {
+	if len(comps) == 1 {
+		if c, ok := comps[0].(discordgo.Container); ok {
+			return c.Components
+		}
+	}
+
+	return comps
 }

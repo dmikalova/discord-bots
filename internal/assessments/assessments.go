@@ -29,8 +29,13 @@ import (
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
-// ForumName is the name of the forum channel that gets the posts.
-const ForumName = "assessments"
+// ForumName and ManagerForumName are the names of the forum channel that gets the
+// posts. A server with both gets its posts in the manager forum. Case, spaces and
+// dashes do not matter: "Codex Manager" is "codex-manager".
+const (
+	ForumName        = "assessments"
+	ManagerForumName = "codex-manager"
+)
 
 // MaxOpen is the most open posts in one server. Posts that are open above it
 // stay open until they close, and no new post starts until fewer are open.
@@ -112,6 +117,9 @@ type Item struct {
 	// Source and SourceURL are the source of the newest revision.
 	Source    string `json:"source"`
 	SourceURL string `json:"source_url"`
+	// Sources are the sources of the newest revision, each with a link. Without
+	// them the post shows Source and SourceURL.
+	Sources []SourceLink `json:"sources"`
 	// Similar is the highest percent of the same words in another record.
 	Similar    int    `json:"similar"`
 	SimilarURL string `json:"similar_url"`
@@ -578,16 +586,32 @@ func (p *Poster) noteRename(threadID string) {
 	p.renames[threadID] = append(p.renames[threadID], p.clock())
 }
 
-// forum returns the forum named ForumName, and whether the server has one.
+// sameName reports whether a channel name is the name, with the case, the
+// spaces and the dashes ignored.
+func sameName(channel, name string) bool {
+	split := func(s string) []string {
+		return strings.FieldsFunc(
+			strings.ToLower(s),
+			func(r rune) bool { return r == ' ' || r == '-' },
+		)
+	}
+
+	return slices.Equal(split(channel), split(name))
+}
+
+// forum returns the forum of the server, and whether it has one: the one named
+// ManagerForumName, else the one named ForumName.
 func (p *Poster) forum(guildID string) (*discordgo.Channel, bool, error) {
 	chans, err := p.Discord.GuildChannels(guildID, noRetry)
 	if err != nil {
 		return nil, false, fmt.Errorf("list the channels: %w", err)
 	}
 
-	for _, c := range chans {
-		if c.Type == discordgo.ChannelTypeGuildForum && strings.EqualFold(c.Name, ForumName) {
-			return c, true, nil
+	for _, name := range []string{ManagerForumName, ForumName} {
+		for _, c := range chans {
+			if c.Type == discordgo.ChannelTypeGuildForum && sameName(c.Name, name) {
+				return c, true, nil
+			}
 		}
 	}
 
@@ -1128,4 +1152,10 @@ func (p *Poster) bodyWaits(threadID string) bool {
 	_, ok := p.deferredAt[threadID]
 
 	return ok && !p.imageDue(threadID)
+}
+
+// SourceLink is one source of a ruling: its text and its web address.
+type SourceLink struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
 }

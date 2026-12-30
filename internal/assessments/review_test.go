@@ -417,7 +417,7 @@ func TestImageServerDownBacksOff(t *testing.T) {
 	// that loaded, none now.
 	if len(e.dc.edited) != 1 || len(e.dc.edited[0].Files) != 0 ||
 		e.dc.edited[0].Attachments == nil ||
-		len(*e.dc.edited[0].Components) != 2 {
+		len(innerComponents(*e.dc.edited[0].Components)) != 2 {
 		t.Fatalf("edited %+v", e.dc.edited)
 	}
 

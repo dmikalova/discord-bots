@@ -74,14 +74,17 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   the rulings with `step: changes`), the rulings that ended (`ended`, with
   their `outcome`) and the followers. It sends the ETag of the last answer,
   and on a 304 it keeps that answer. Each server has at most 5 open posts in
-  the forum named `assessments` (`MaxOpen`). A post that is open above 5
+  the forum named `codex-manager` or `assessments` (`MaxOpen`; case, spaces and dashes do not matter, so "Codex Manager" matches, and a server with both gets `codex-manager`). A post that is open above 5
   stays until it closes, and no new post starts until fewer than 5 are open.
   Without the secret the posts are off.
 - **A post mirrors the Codex review page.** The first message is plain
   markdown (status line, then the label line right below it, a blank line,
-  title, text, and `**Source:** _[text](url)_` as one masked link) with a
-  link button to the review page, no embed. Codex may put the address or a
-  markdown link in `source`: the bot strips it so the link shows once. A second message holds the
+  title, text, and `**Source:** _[text](url)_` with one masked link for each of
+  `sources` (`[{text, url}]`, joined with `•`; a source without a URL is
+  plain italic text). Without `sources` it uses `source` and `source_url`;
+  Codex may put the address or a markdown link in `source`, and the bot strips
+  it so the link shows once) with the link button `⚙️ Open this record in the
+  Codex Manager`, no embed. A second message holds the
   word diff of an edit. The title is `<emoji> <Kind>: <title>` while the ruling
   waits and `<emoji> <Outcome>: <title>` once it ended, at most 100
   characters. The forum tags (New, Edit, Delete, Withdraw, Merge, 1 approval,
@@ -149,8 +152,13 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 - **The first message attaches the card images.** Codex sends the image
   URLs. The bot uploads at most 10, and an edit replaces them.
   A new post is **Components V2** (flag `1<<15`, empty content, 4000 text
-  characters): a text display, the button row, then a media gallery of
-  `attachment://<name>` items, so that the button sits above the images. A
+  characters): one container (type 17, with an `accent_color` by state, from the status chips
+  of the Codex css: blue waits, teal with an approval, amber changes asked,
+  green published or merged, red deleted, grey withdrawn or cancelled) that
+  holds a text display, the button row, then a media gallery of
+  `attachment://<name>` items, so that the button sits above the images. The
+  color is part of the body digest, so a change of state edits the post. Classic
+  (`k`) posts stay as they are. A
   classic message may not turn into V2 on an edit (the docs say a V2 flag
   never goes back, and nothing says an edit sets it). A `v` at the start of
   the body part of the digest marks V2, and classic posts keep the

@@ -111,26 +111,9 @@ func (f *fakeDiscord) rawEdit(url string, payload []byte, files []*discordgo.Fil
 		Channel: ch, ID: id, Flags: w.Flags, Files: files, AllowedMentions: w.AllowedMentions,
 	}
 
-	comps := []discordgo.MessageComponent{}
-
-	for _, raw := range w.Components {
-		var c struct {
-			Type    int    `json:"type"`
-			Content string `json:"content"`
-		}
-
-		_ = json.Unmarshal(raw, &c)
-
-		switch c.Type {
-		case int(discordgo.TextDisplayComponent):
-			comps = append(comps, discordgo.TextDisplay{Content: c.Content})
-		case int(discordgo.ActionsRowComponent):
-			comps = append(comps, discordgo.ActionsRow{})
-		case int(discordgo.MediaGalleryComponent):
-			comps = append(comps, discordgo.MediaGallery{})
-		default:
-			return fmt.Errorf("component type %d", c.Type)
-		}
+	comps, err := decodeComponents(w.Components)
+	if err != nil {
+		return err
 	}
 
 	m.Components = &comps
@@ -149,4 +132,43 @@ func (f *fakeDiscord) rawEdit(url string, payload []byte, files []*discordgo.Fil
 	f.recordFiles(ch, files)
 
 	return nil
+}
+
+// decodeComponents reads components from their JSON, into the types that the
+// tests look at. A container keeps its components.
+func decodeComponents(raws []json.RawMessage) ([]discordgo.MessageComponent, error) {
+	comps := []discordgo.MessageComponent{}
+
+	for _, raw := range raws {
+		var c struct {
+			Type       int               `json:"type"`
+			Content    string            `json:"content"`
+			Accent     *int              `json:"accent_color"`
+			Components []json.RawMessage `json:"components"`
+		}
+
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return nil, err
+		}
+
+		switch c.Type {
+		case int(discordgo.TextDisplayComponent):
+			comps = append(comps, discordgo.TextDisplay{Content: c.Content})
+		case int(discordgo.ActionsRowComponent):
+			comps = append(comps, discordgo.ActionsRow{})
+		case int(discordgo.MediaGalleryComponent):
+			comps = append(comps, discordgo.MediaGallery{})
+		case int(discordgo.ContainerComponent):
+			inner, err := decodeComponents(c.Components)
+			if err != nil {
+				return nil, err
+			}
+
+			comps = append(comps, discordgo.Container{AccentColor: c.Accent, Components: inner})
+		default:
+			return nil, fmt.Errorf("component type %d", c.Type)
+		}
+	}
+
+	return comps, nil
 }

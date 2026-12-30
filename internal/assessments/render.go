@@ -75,6 +75,8 @@ const (
 	maxAsk    = 200
 	maxEntry  = 200
 	maxSource = 200
+	// maxSources is the most sources of a post.
+	maxSources = 8
 	// maxTextV2 is the limit of the text of a Components V2 message.
 	maxTextV2 = 4000
 )
@@ -351,6 +353,10 @@ func sourceText(src string) (text, found string) {
 // sourceLine is the source of the ruling: one masked link in italics, or the
 // text alone without an address.
 func sourceLine(it Item) string {
+	if line := sourcesLine(it.Sources); line != "" {
+		return line
+	}
+
 	text, found := sourceText(it.Source)
 
 	link := it.SourceURL
@@ -366,17 +372,50 @@ func sourceLine(it Item) string {
 		text = link
 	}
 
+	return "**Source:** " + sourceItem(text, link)
+}
+
+// sourceItem is one source in italics: a masked link, or the text alone when it
+// has no web address.
+func sourceItem(text, link string) string {
 	text = mdChars.Replace(cut(text, maxSource))
 
 	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") {
-		return "**Source:** _[" + text + "](" + urlChars.Replace(link) + ")_"
+		return "_[" + text + "](" + urlChars.Replace(link) + ")_"
 	}
 
-	return "**Source:** _" + text + "_"
+	return "_" + text + "_"
 }
 
-// ButtonLabel is the text of the link button of the first message.
-const ButtonLabel = "Open the review page"
+// sourcesLine is the sources that Codex sends, each one a masked link, joined
+// with a bullet. It is empty without a usable source.
+func sourcesLine(sources []SourceLink) string {
+	var items []string
+
+	for _, s := range sources[:min(len(sources), maxSources)] {
+		text, link := strings.TrimSpace(s.Text), strings.TrimSpace(s.URL)
+		if text == "" {
+			text = link
+		}
+
+		if text != "" {
+			items = append(items, sourceItem(text, link))
+		}
+	}
+
+	if len(items) == 0 {
+		return ""
+	}
+
+	return "**Source:** " + strings.Join(items, " • ")
+}
+
+// ButtonLabel is the text of the link button of the first message, and
+// ButtonEmoji its emoji.
+const (
+	ButtonLabel = "Open this record in the Codex Manager"
+	ButtonEmoji = "⚙️"
+)
 
 // components are the components of the first message: a link button to the
 // review page.
@@ -387,7 +426,10 @@ func components(it Item) []discordgo.MessageComponent {
 
 	return []discordgo.MessageComponent{
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-			discordgo.Button{Label: ButtonLabel, Style: discordgo.LinkButton, URL: it.URL},
+			discordgo.Button{
+				Label: ButtonLabel, Style: discordgo.LinkButton, URL: it.URL,
+				Emoji: &discordgo.ComponentEmoji{Name: ButtonEmoji},
+			},
 		}},
 	}
 }
@@ -597,6 +639,11 @@ func bodyPart(it Item, l layout) string {
 		body += "\n" + strings.Join(it.Images, "\n")
 	}
 
+	// The container, its color and the button are part of the V2 message.
+	if l == layoutV2 {
+		body = fmt.Sprintf("container %06x\n%s %s\n", accent(it), ButtonEmoji, ButtonLabel) + body
+	}
+
 	h := hash(body + "\n" + it.URL)
 
 	switch l {
@@ -609,16 +656,44 @@ func bodyPart(it Item, l layout) string {
 	return h
 }
 
-// componentsV2 is the first message of a V2 post: the text, the link button
-// and then the card images, which the files carry as attachments.
-func componentsV2(it Item, files []*discordgo.File) []discordgo.MessageComponent {
-	out := []discordgo.MessageComponent{discordgo.TextDisplay{Content: BodyV2(it)}}
-	out = append(out, components(it)...)
-
-	if len(files) == 0 {
-		return out
+// accent is the color of the container of a post by the state of the ruling,
+// from the status chips of the Codex review page (app.css): blue while it
+// waits, teal with an approval, amber when changes are asked, green when it was
+// published or merged, red when it was deleted, grey when it was withdrawn or
+// cancelled.
+func accent(it Item) int {
+	switch {
+	case it.Outcome == "published" || it.Outcome == "merged":
+		return 0x2e9d4a
+	case it.Outcome == "deleted":
+		return 0xd0453b
+	case it.Outcome != "":
+		return 0x888888
+	case it.Step == stepChanges:
+		return 0xe0a020
+	case it.Approvals > 0:
+		return 0x1f9a9a
 	}
 
+	return 0x3b7dd8
+}
+
+// componentsV2 is the first message of a V2 post, one container with the
+// accent of the state: the text, the link button and then the card images,
+// which the files carry as attachments.
+func componentsV2(it Item, files []*discordgo.File) []discordgo.MessageComponent {
+	color := accent(it)
+	inner := []discordgo.MessageComponent{discordgo.TextDisplay{Content: BodyV2(it)}}
+	inner = append(inner, components(it)...)
+
+	if len(files) > 0 {
+		inner = append(inner, gallery(files))
+	}
+
+	return []discordgo.MessageComponent{discordgo.Container{AccentColor: &color, Components: inner}}
+}
+
+func gallery(files []*discordgo.File) discordgo.MediaGallery {
 	items := make([]discordgo.MediaGalleryItem, 0, len(files))
 	for _, f := range files {
 		items = append(items, discordgo.MediaGalleryItem{
@@ -626,5 +701,5 @@ func componentsV2(it Item, files []*discordgo.File) []discordgo.MessageComponent
 		})
 	}
 
-	return append(out, discordgo.MediaGallery{Items: items})
+	return discordgo.MediaGallery{Items: items}
 }

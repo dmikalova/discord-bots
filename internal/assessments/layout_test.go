@@ -1,9 +1,11 @@
 package assessments
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,22 +106,27 @@ func TestNewPostIsV2(t *testing.T) {
 	msg := e.dc.starts[0]
 	if msg.Content != "" || msg.Flags != discordgo.MessageFlagsIsComponentsV2 ||
 		len(msg.Files) != 2 ||
-		len(msg.Components) != 3 {
+		len(msg.Components) != 1 {
 		t.Fatalf("message %+v", msg)
 	}
 
-	if _, ok := msg.Components[0].(discordgo.TextDisplay); !ok {
-		t.Errorf("first component %T", msg.Components[0])
+	box, ok := msg.Components[0].(discordgo.Container)
+	if !ok || len(box.Components) != 3 || box.AccentColor == nil || *box.AccentColor != 0x3b7dd8 {
+		t.Fatalf("container %+v", msg.Components[0])
 	}
 
-	if _, ok := msg.Components[1].(discordgo.ActionsRow); !ok {
-		t.Errorf("second component %T", msg.Components[1])
+	if _, ok := box.Components[0].(discordgo.TextDisplay); !ok {
+		t.Errorf("first component %T", box.Components[0])
 	}
 
-	gal, ok := msg.Components[2].(discordgo.MediaGallery)
+	if _, ok := box.Components[1].(discordgo.ActionsRow); !ok {
+		t.Errorf("second component %T", box.Components[1])
+	}
+
+	gal, ok := box.Components[2].(discordgo.MediaGallery)
 	if !ok || len(gal.Items) != 2 || gal.Items[0].Media.URL != "attachment://1-a_b.webp" ||
 		gal.Items[1].Media.URL != "attachment://2-c.webp" || msg.Files[0].Name != "1-a_b.webp" {
-		t.Fatalf("gallery %+v files %v", msg.Components[2], msg.Files[0].Name)
+		t.Fatalf("gallery %+v files %v", box.Components[2], msg.Files[0].Name)
 	}
 
 	// A new text edits the message once, again as V2 with the images.
@@ -131,7 +138,7 @@ func TestNewPostIsV2(t *testing.T) {
 	ed := e.dc.edited
 	if len(ed) != 1 || ed[0].Content != nil ||
 		ed[0].Flags != discordgo.MessageFlagsIsComponentsV2 ||
-		len(*ed[0].Components) != 3 ||
+		len(innerComponents(*ed[0].Components)) != 3 ||
 		len(ed[0].Files) != 2 ||
 		!strings.Contains(editText(ed[0]), "A new text.") {
 		t.Fatalf("edited %+v", ed)
@@ -183,7 +190,7 @@ func TestOpenClassicPostConverts(t *testing.T) {
 
 	ed := e.dc.edited
 	if len(ed) != 1 || e.dc.v2Tries != 1 || ed[0].Content != nil ||
-		ed[0].Flags != discordgo.MessageFlagsIsComponentsV2 || len(*ed[0].Components) != 3 ||
+		ed[0].Flags != discordgo.MessageFlagsIsComponentsV2 || len(innerComponents(*ed[0].Components)) != 3 ||
 		len(ed[0].Files) != 1 || ed[0].Attachments == nil || bodyLayout(e, "r1") != layoutV2 {
 		t.Fatalf("edited %+v tries %d", ed, e.dc.v2Tries)
 	}
@@ -439,5 +446,164 @@ func TestConversionWaitsForImages(t *testing.T) {
 		bodyLayout(e2, "r1") != layoutV2 ||
 		!strings.HasSuffix(digestOf(e2.st.posts["g1"]["r1"])[partBody], partialMark) {
 		t.Fatalf("edited %+v digest %s", e2.dc.edited, e2.st.posts["g1"]["r1"].Digest)
+	}
+}
+
+func TestAccentByState(t *testing.T) {
+	cases := []struct {
+		name string
+		mod  func(*Item)
+		want int
+	}{
+		{"waits", func(*Item) {}, 0x3b7dd8},
+		{"approved", func(i *Item) { i.Approvals = 1 }, 0x1f9a9a},
+		{"changes asked", func(i *Item) { i.Step = stepChanges; i.Approvals = 1 }, 0xe0a020},
+		{"published", func(i *Item) { i.Outcome = "published" }, 0x2e9d4a},
+		{"merged", func(i *Item) { i.Outcome = "merged" }, 0x2e9d4a},
+		{"deleted", func(i *Item) { i.Outcome = "deleted" }, 0xd0453b},
+		{"withdrawn", func(i *Item) { i.Outcome = "withdrawn" }, 0x888888},
+		{"cancelled", func(i *Item) { i.Outcome = "cancelled" }, 0x888888},
+	}
+
+	for _, c := range cases {
+		it := item("r1")
+		c.mod(&it)
+
+		if got := accent(it); got != c.want {
+			t.Errorf("%s: %06x, want %06x", c.name, got, c.want)
+		}
+	}
+}
+
+// A change of state changes the color of the container: the post is edited once.
+func TestStateChangeUpdatesTheColor(t *testing.T) {
+	e := newEnv(t)
+	it := item("r1")
+	e.codex.items = []Item{it}
+	e.once(t)
+
+	e.dc.reset()
+	it.Approvals = 1
+	e.codex.items = []Item{it}
+	e.once(t)
+
+	if len(e.dc.edited) != 1 {
+		t.Fatalf("edited %+v", e.dc.edited)
+	}
+
+	box, ok := (*e.dc.edited[0].Components)[0].(discordgo.Container)
+	if !ok || box.AccentColor == nil || *box.AccentColor != 0x1f9a9a {
+		t.Fatalf("container %+v", (*e.dc.edited[0].Components)[0])
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Errorf("calls %d", e.dc.calls)
+	}
+}
+
+func TestSources(t *testing.T) {
+	two := []SourceLink{{"Press A", "https://x/a"}, {"Press [B]", "https://x/b"}}
+	cases := []struct {
+		name string
+		it   Item
+		want string
+	}{
+		{"two", Item{Sources: two, Source: "old"},
+			"**Source:** _[Press A](https://x/a)_ • _[Press \\[B\\]](https://x/b)_"},
+		{"no address", Item{Sources: []SourceLink{{"Press A", "https://x/a"}, {"Notes", ""}}},
+			"**Source:** _[Press A](https://x/a)_ • _Notes_"},
+		{"only an address", Item{Sources: []SourceLink{{"", "https://x/a"}}},
+			"**Source:** _[https://x/a](https://x/a)_"},
+		{
+			"empty falls back",
+			Item{Sources: []SourceLink{{"", ""}}, Source: "Press", SourceURL: "https://x/s"},
+			"**Source:** _[Press](https://x/s)_",
+		},
+		{"missing falls back", Item{Source: "Press"}, "**Source:** _Press_"},
+	}
+
+	for i := range cases {
+		c := &cases[i]
+
+		if got := sourceLine(c.it); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	many := make([]SourceLink, 20)
+	for i := range many {
+		many[i] = SourceLink{"S", "https://x/s"}
+	}
+
+	if got := strings.Count(sourceLine(Item{Sources: many}), "_["); got != maxSources {
+		t.Errorf("%d sources", got)
+	}
+}
+
+func TestForumNames(t *testing.T) {
+	for _, n := range []string{"codex-manager", "Codex Manager", "CODEX-MANAGER", "codex  manager"} {
+		if !sameName(n, ManagerForumName) {
+			t.Errorf("%q is not the manager forum", n)
+		}
+	}
+
+	for _, n := range []string{"codexmanager", "codex-manager-2", "assessments"} {
+		if sameName(n, ManagerForumName) {
+			t.Errorf("%q is the manager forum", n)
+		}
+	}
+
+	forum := func(id, name string) *discordgo.Channel {
+		return &discordgo.Channel{ID: id, Name: name, Type: discordgo.ChannelTypeGuildForum}
+	}
+
+	e := newEnv(t)
+	// Only the forum "Assessments" (id forum1).
+	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "forum1" {
+		t.Fatalf("assessments forum: %v %v %v", f, ok, err)
+	}
+
+	// With both, the manager forum wins.
+	e.dc.more = []*discordgo.Channel{forum("mgr", "Codex Manager")}
+
+	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "mgr" {
+		t.Fatalf("both forums: %v %v %v", f, ok, err)
+	}
+
+	// Only the manager forum.
+	e.dc.forums = map[string]string{}
+
+	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "mgr" {
+		t.Fatalf("manager forum: %v %v %v", f, ok, err)
+	}
+
+	// A text channel of that name is no forum.
+	e.dc.more = []*discordgo.Channel{
+		{ID: "t", Name: "codex-manager", Type: discordgo.ChannelTypeGuildText},
+	}
+
+	if _, ok, _ := e.p.forum("g1"); ok {
+		t.Error("a text channel is a forum")
+	}
+}
+
+// The wire form of the first message: a container (type 17) with its accent,
+// and the button with its emoji.
+func TestContainerOnTheWire(t *testing.T) {
+	b, err := json.Marshal(componentsV2(item("r1"), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`"type":17`, `"accent_color":` + strconv.Itoa(0x3b7dd8), `"emoji":{"name":"⚙️"}`,
+		`"label":"Open this record in the Codex Manager"`,
+	} {
+		if !bytes.Contains(b, []byte(want)) {
+			t.Errorf("%s missing in %s", want, b)
+		}
 	}
 }
