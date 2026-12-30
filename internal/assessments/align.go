@@ -104,7 +104,7 @@ func (a *aligner) plan() {
 	}
 	partial := a.have[partBody] == a.want[partBody]+partialMark
 
-	a.old = a.post.Format < FormatVersion
+	a.old = needsRewrite(a.post)
 	a.complete = a.have[partTitle] == a.want[partTitle]
 	a.renaming = !a.complete && a.p.canRename(a.th)
 	a.tags = a.have[partTags] != a.want[partTags]
@@ -335,6 +335,11 @@ func (a *aligner) finish(ctx context.Context, err error) (alignResult, error) {
 
 	if err == nil {
 		post.Revision = a.it.Revision
+
+		// The thread opened: it is not locked for the bot any more.
+		if strings.HasPrefix(post.NoteID, lockedMark) {
+			post.NoteID = ""
+		}
 
 		if a.complete {
 			post.Format = FormatVersion

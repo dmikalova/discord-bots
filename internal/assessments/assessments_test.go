@@ -822,7 +822,9 @@ func TestMigrateClosedPosts(t *testing.T) {
 		e.codex.ended[id] = ended(item(id), "published")
 	}
 
-	e.st.posts["g1"]["done"] = store.Post{RulingID: "done", ThreadID: "t9", Format: FormatVersion}
+	e.st.posts["g1"]["done"] = store.Post{
+		RulingID: "done", ThreadID: "t9", Format: FormatVersion, Digest: "t:b:c:d:f",
+	}
 	e.dc.n = 9
 
 	// The first run knows no enabled server, so it asks for no legacy post.

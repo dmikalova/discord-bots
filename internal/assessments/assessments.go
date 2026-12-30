@@ -359,7 +359,7 @@ func (p *Poster) request(ctx context.Context, mine []*discordgo.UserGuild) (requ
 				if !slices.Contains(req.Open, id) {
 					req.Open = append(req.Open, id)
 				}
-			case post.Format < FormatVersion && p.ready[g.ID] && !waiting[id]:
+			case needsRewrite(post) && !p.lockedRecently(post) && p.ready[g.ID] && !waiting[id]:
 				old = append(old, id)
 			}
 		}
@@ -1084,7 +1084,7 @@ func (p *Poster) migrateClosed(
 		p.Log.Warn("a closed post has no ended ruling in Codex", "thread", post.ThreadID,
 			"ruling", post.RulingID)
 
-		post.Format = FormatVersion
+		post.Format = FormatFinal
 
 		return alignResult{Post: post}, p.savePost(ctx, guildID, post)
 	}

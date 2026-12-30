@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -100,8 +101,25 @@ func (s *sweep) drop(ctx context.Context, post store.Post, why string, err error
 	s.p.Log.Warn("give up on a post: "+why, "thread", post.ThreadID, "ruling", post.RulingID,
 		"error", err)
 
-	post.Open, post.Format = false, FormatVersion
+	post.Open, post.Format = false, FormatFinal
 
+	s.save(ctx, post)
+}
+
+// lock keeps a post whose thread a moderator locked below FormatVersion, with
+// the time in its NoteID: it holds no place and blocks no ruling, and a later
+// run tries it again as a closed post once lockedRetry is over.
+func (s *sweep) lock(ctx context.Context, post store.Post, err error) {
+	s.p.Log.Warn("give up on a post for now: the thread is locked", "thread", post.ThreadID,
+		"ruling", post.RulingID, "error", err)
+
+	post.Open, post.Format = false, min(post.Format, FormatVersion-1)
+	post.NoteID = lockedMark + strconv.FormatInt(s.p.clock().Unix(), 10)
+
+	s.save(ctx, post)
+}
+
+func (s *sweep) save(ctx context.Context, post store.Post) {
 	s.fail(s.p.savePost(ctx, s.guildID, post))
 
 	s.posts[post.RulingID] = post
@@ -115,8 +133,8 @@ func (s *sweep) dropped(ctx context.Context, post store.Post, closing bool, err 
 	switch {
 	case unknownChannel(err):
 		s.drop(ctx, post, "the thread was deleted", err)
-	case (closing || post.Format < FormatVersion) && s.p.lockedThread(post.ThreadID, err):
-		s.drop(ctx, post, "the thread is locked", err)
+	case (closing || needsRewrite(post)) && s.p.lockedThread(post.ThreadID, err):
+		s.lock(ctx, post, err)
 	default:
 		s.p.holdOff(post.ThreadID, err)
 
@@ -132,7 +150,7 @@ func (s *sweep) dropped(ctx context.Context, post store.Post, closing bool, err 
 func (s *sweep) openPost(ctx context.Context, post store.Post, active map[string]bool) {
 	it, waits := s.waiting[post.RulingID]
 	th := post.ThreadID
-	old := waits && post.Format < FormatVersion
+	old := waits && needsRewrite(post)
 
 	if s.p.paused(th) || old && s.migrated >= MigrateBatch {
 		s.open++
@@ -177,7 +195,7 @@ func (s *sweep) openPost(ctx context.Context, post store.Post, active map[string
 // post of that ruling: it opens in place. Codex sends the ruling of each other
 // post that the request asked for.
 func (s *sweep) closedPost(ctx context.Context, post store.Post) {
-	if post.Format >= FormatVersion || s.migrated >= MigrateBatch || s.p.paused(post.ThreadID) {
+	if !needsRewrite(post) || s.migrated >= MigrateBatch || s.p.paused(post.ThreadID) {
 		return
 	}
 
@@ -189,7 +207,7 @@ func (s *sweep) closedPost(ctx context.Context, post store.Post) {
 		return
 	}
 
-	if !s.p.asked[post.RulingID] {
+	if !s.p.asked[post.RulingID] || s.p.lockedRecently(post) {
 		return
 	}
 
@@ -226,7 +244,8 @@ func (s *sweep) reopen(ctx context.Context, post store.Post, it Item) {
 // reopenable reports whether the old bot closed a post, which the new bot
 // never closes without its close note.
 func reopenable(post store.Post) bool {
-	return post.Format < FormatVersion && !strings.HasPrefix(post.NoteID, closedMark)
+	return needsRewrite(post) && !strings.HasPrefix(post.NoteID, closedMark) &&
+		!strings.HasPrefix(post.NoteID, lockedMark)
 }
 
 // count counts a rewrite toward the batch when it made a call, and keeps its

@@ -161,7 +161,8 @@ func TestLockedOldPostIsGivenUp(t *testing.T) {
 		t.Errorf("r1 %+v started %v", post, e.dc.started)
 	}
 
-	if p := e.st.posts["g1"]["r2"]; p.Open || p.Format != FormatVersion {
+	if p := e.st.posts["g1"]["r2"]; p.Open || p.Format >= FormatVersion ||
+		!strings.HasPrefix(p.NoteID, lockedMark) {
 		t.Errorf("r2 %+v", p)
 	}
 
@@ -257,7 +258,7 @@ func TestDeletedThreadFreesItsPlace(t *testing.T) {
 	e.dc.reset()
 	e.once(t)
 
-	if e.st.posts["g1"]["r1"].Format != FormatVersion {
+	if e.st.posts["g1"]["r1"].Format != FormatFinal {
 		t.Errorf("r1 %+v", e.st.posts["g1"]["r1"])
 	}
 

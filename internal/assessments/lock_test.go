@@ -135,7 +135,8 @@ func TestArchivedCodeWithStatus400GivesUpAClose(t *testing.T) {
 	e.codex.ended["r1"] = ended(item("r1"), "published")
 	e.once(t)
 
-	if post := e.st.posts["g1"]["r1"]; post.Open || post.Format != FormatVersion {
+	if post := e.st.posts["g1"]["r1"]; post.Open || post.Format >= FormatVersion ||
+		!strings.HasPrefix(post.NoteID, lockedMark) {
 		t.Errorf("post %+v", post)
 	}
 }
@@ -363,5 +364,116 @@ func TestDeletedMessages(t *testing.T) {
 
 	if e.dc.calls != 0 {
 		t.Errorf("calls for a deleted first message: %d", e.dc.calls)
+	}
+}
+
+func TestLockedPostIsTriedAgainOnceADay(t *testing.T) {
+	e := newEnv(t)
+	oldClosed(t, e, 1)
+
+	// The old bot locked the thread, and the bot cannot open it.
+	e.dc.editErr["t1"] = errForbidden(codeMissingAccess)
+	e.dc.locked = map[string]bool{"t1": true}
+	e.once(t)
+
+	post := e.st.posts["g1"]["r1"]
+	if post.Open || post.Format >= FormatVersion || !strings.HasPrefix(post.NoteID, lockedMark) {
+		t.Fatalf("post %+v", post)
+	}
+
+	first := post.NoteID
+
+	// Within the day the poster does not ask for it and does not call Discord.
+	e.now = e.now.Add(23 * time.Hour)
+	e.dc.reset()
+	e.once(t)
+
+	if len(e.codex.last.Legacy) != 0 || e.dc.calls != 0 {
+		t.Fatalf("legacy %v calls %d", e.codex.last.Legacy, e.dc.calls)
+	}
+
+	// After the day: asked once, and still locked: the marker is set again.
+	e.now = e.now.Add(2 * time.Hour)
+	e.once(t)
+
+	if !slices.Equal(e.codex.last.Legacy, []string{"r1"}) ||
+		e.st.posts["g1"]["r1"].NoteID == first ||
+		!strings.HasPrefix(e.st.posts["g1"]["r1"].NoteID, lockedMark) {
+		t.Fatalf("legacy %v post %+v", e.codex.last.Legacy, e.st.posts["g1"]["r1"])
+	}
+
+	// The permission came: the next try rewrites the post, and the marker goes.
+	delete(e.dc.editErr, "t1")
+
+	e.now = e.now.Add(25 * time.Hour)
+	e.dc.reset()
+	e.once(t)
+
+	post = e.st.posts["g1"]["r1"]
+	if post.Format != FormatVersion || post.NoteID != "" || post.Open ||
+		!slices.Equal(e.dc.edits, []string{
+			"t1 name=✅ Published: Card r1 archived=false locked=false tags=[tag-New tag-Published]",
+			"t1 archived=true",
+		}) {
+		t.Errorf("post %+v edits %v", post, e.dc.edits)
+	}
+
+	e.once(t)
+
+	if len(e.codex.last.Legacy) != 0 {
+		t.Errorf("legacy after the rewrite: %v", e.codex.last.Legacy)
+	}
+}
+
+func TestEarlierGivenUpPostsAreTriedOnce(t *testing.T) {
+	e := newEnv(t)
+	e.st.posts["g1"] = map[string]store.Post{
+		// Given up by the first version: closed, FormatVersion, never written.
+		"p1": {RulingID: "p1", ThreadID: "t1", Format: FormatVersion, Digest: "::::"},
+		"p2": {RulingID: "p2", ThreadID: "t2", Format: FormatVersion, Digest: "::::"},
+		"p3": {RulingID: "p3", ThreadID: "t3", Format: FormatVersion, Digest: "::::"},
+		// Not old: rewritten, closed by the bot, and final.
+		"ok": {RulingID: "ok", ThreadID: "t4", Format: FormatVersion, Digest: "t:b:c:d:f"},
+		"closed": {
+			RulingID: "closed",
+			ThreadID: "t5",
+			Format:   FormatVersion,
+			NoteID:   closedMark + "m1",
+		},
+		"final": {RulingID: "final", ThreadID: "t6", Format: FormatFinal},
+	}
+
+	for _, id := range []string{"p1", "p2", "p3"} {
+		e.codex.ended[id] = ended(item(id), "published")
+	}
+
+	e.dc.n = 6
+
+	e.once(t) // the first run learns the server
+
+	// p2 is locked, p3 is deleted, p1 is fine.
+	e.dc.editErr["t2"] = errForbidden(codeMissingAccess)
+	e.dc.editErr["t3"] = errNotFound()
+	e.dc.locked = map[string]bool{"t2": true}
+	e.dc.reset()
+	e.once(t)
+
+	if !slices.Equal(e.codex.last.Legacy, []string{"p1", "p2", "p3"}) {
+		t.Fatalf("legacy %v", e.codex.last.Legacy)
+	}
+
+	posts := e.st.posts["g1"]
+	if posts["p1"].Format != FormatVersion || digestOf(posts["p1"])[partTitle] == "" ||
+		posts["p2"].Format >= FormatVersion || !strings.HasPrefix(posts["p2"].NoteID, lockedMark) ||
+		posts["p3"].Format != FormatFinal {
+		t.Fatalf("p1 %+v\np2 %+v\np3 %+v", posts["p1"], posts["p2"], posts["p3"])
+	}
+
+	// Nothing is asked again today.
+	e.dc.reset()
+	e.once(t)
+
+	if len(e.codex.last.Legacy) != 0 || e.dc.calls != 0 {
+		t.Errorf("legacy %v calls %d", e.codex.last.Legacy, e.dc.calls)
 	}
 }

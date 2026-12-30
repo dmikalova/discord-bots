@@ -4,10 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
+
+	"github.com/dmikalova/discord-bots/internal/store"
 )
 
 // The steps of a ruling, as Item.Step gives them.
@@ -20,6 +24,47 @@ const (
 // FormatVersion is the version of the post layout. The bot rewrites each post
 // of an older version.
 const FormatVersion = 2
+
+// FormatFinal marks a post that the bot does not rewrite any more: its thread is
+// gone, or Codex does not know its ruling.
+const FormatFinal = 3
+
+// lockedMark starts the NoteID of a closed post that a moderator locked, with
+// the time of the refusal as unix seconds. The bot has no Manage Threads
+// permission to open it, so it tries again once in lockedRetry.
+const (
+	lockedMark  = "locked:"
+	lockedRetry = 24 * time.Hour
+)
+
+// needsRewrite reports whether the bot has still to rewrite a post in the
+// layout. A post below FormatVersion is old. A closed post of FormatVersion
+// that the bot neither wrote nor closed (no title in its digest, no close note)
+// is old too: an earlier version of the bot gave it up as locked.
+func needsRewrite(post store.Post) bool {
+	switch {
+	case post.Format >= FormatFinal:
+		return false
+	case post.Format < FormatVersion:
+		return true
+	}
+
+	return !post.Open && !strings.HasPrefix(post.NoteID, closedMark) &&
+		digestOf(post)[partTitle] == ""
+}
+
+// lockedRecently reports whether the bot found the thread of a post locked less
+// than lockedRetry ago.
+func (p *Poster) lockedRecently(post store.Post) bool {
+	secs, ok := strings.CutPrefix(post.NoteID, lockedMark)
+	if !ok {
+		return false
+	}
+
+	unix, err := strconv.ParseInt(secs, 10, 64)
+
+	return err == nil && p.clock().Sub(time.Unix(unix, 0)) < lockedRetry
+}
 
 // Limits of the parts of the first message, so that the status line and the
 // button always fit.

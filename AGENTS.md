@@ -110,10 +110,17 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   A thread that Discord does not know any more (404, code 10003) counts as
   closed. A card image with a 404 or 410 answer is left out for good. Any other failure
   keeps the images that the message has and tries again once an hour.
-  An old post, or a post that closes, is given up (closed, logged) only when the
+  An old post, or a post that closes, is set aside (closed, logged) only when the
   refusal (a 403, or the code 50083 with any status) is about that one thread:
-  `Channel` must say that it is locked. Any other refusal pauses the thread
-  for an hour. Only a post that the old bot closed (no `closed:` NoteID) opens
+  `Channel` must say that it is locked, which the bot cannot change without
+  Manage Threads. The post keeps a Format below `FormatVersion` and the NoteID
+  `locked:<unix time>`. Once a day it is asked for again in `legacy`, and a new
+  refusal sets the marker again. A post with a marker never blocks its ruling:
+  a new thread replaces the row. A gone thread or an unknown ruling gets
+  `FormatFinal` (3), which the bot never rewrites. A closed post of
+  `FormatVersion` with no title in its digest and no `closed:` NoteID counts as
+  old, which gave the posts of the first version one more try. Any other refusal
+  pauses the thread for an hour. Only a post that the old bot closed (no `closed:` NoteID) opens
   in place. A closed
   post is opened, edited and archived again in the same run, not locked. The
   ended ruling of a closed post comes from Codex through `legacy`.
