@@ -135,8 +135,8 @@ func TestArchivedCodeWithStatus400GivesUpAClose(t *testing.T) {
 	e.codex.ended["r1"] = ended(item("r1"), "published")
 	e.once(t)
 
-	if post := e.st.posts["g1"]["r1"]; post.Open || post.Format >= FormatVersion ||
-		!strings.HasPrefix(post.NoteID, lockedMark) {
+	if post := e.st.posts["g1"]["r1"]; post.Open || post.Format != FormatFinal ||
+		strings.HasPrefix(post.NoteID, lockedMark) {
 		t.Errorf("post %+v", post)
 	}
 }
@@ -475,5 +475,94 @@ func TestEarlierGivenUpPostsAreTriedOnce(t *testing.T) {
 
 	if len(e.codex.last.Legacy) != 0 || e.dc.calls != 0 {
 		t.Errorf("legacy %v calls %d", e.codex.last.Legacy, e.dc.calls)
+	}
+}
+
+func TestLockedNewLayoutPostIsLeftAlone(t *testing.T) {
+	e := newEnv(t)
+	e.codex.items = items("r1")
+	e.once(t)
+
+	// The bot closed this post once and wrote its close note. A moderator locked
+	// the thread since.
+	post := e.st.posts["g1"]["r1"]
+	post.NoteID = closedMark + "m9"
+	e.st.posts["g1"]["r1"] = post
+	e.p.posts = nil
+
+	e.dc.editErr["t1"] = errForbidden(codeMissingAccess)
+	e.dc.locked = map[string]bool{"t1": true}
+	e.codex.items = nil
+	e.codex.ended["r1"] = ended(item("r1"), "published")
+	e.once(t)
+
+	// It is final, and it keeps its NoteID: no daily try, no rewrite.
+	got := e.st.posts["g1"]["r1"]
+	if got.Open || got.Format != FormatFinal || got.NoteID != closedMark+"m9" {
+		t.Fatalf("post %+v", got)
+	}
+
+	delete(e.dc.editErr, "t1")
+
+	e.now = e.now.Add(48 * time.Hour)
+	e.dc.reset()
+	e.once(t)
+	e.once(t)
+
+	if len(e.codex.last.Legacy) != 0 || e.dc.calls != 0 {
+		t.Errorf("legacy %v calls %d", e.codex.last.Legacy, e.dc.calls)
+	}
+}
+
+func TestEarlierGivenUpRowNeverHoldsItsRuling(t *testing.T) {
+	// The thread is paused: the row cannot open this run, and the ruling gets a
+	// new thread at once.
+	e := newEnv(t)
+	e.st.posts["g1"] = map[string]store.Post{
+		"z9": {RulingID: "z9", ThreadID: "t9", Format: FormatVersion, Digest: "::::"},
+	}
+	e.dc.n = 9
+	e.p.pause = map[string]time.Time{"t9": e.now.Add(time.Hour)}
+	e.codex.items = items("z9")
+
+	e.once(t)
+
+	if post := e.st.posts["g1"]["z9"]; !post.Open || post.ThreadID != "t10" {
+		t.Errorf("paused: post %+v started %v", post, e.dc.started)
+	}
+
+	// The batch is full: three posts that the old bot closed come first.
+	e = newEnv(t)
+	oldClosed(t, e, 3)
+	e.st.posts["g1"]["z9"] = store.Post{
+		RulingID: "z9", ThreadID: "t9", Format: FormatVersion, Digest: "::::",
+	}
+	e.p.posts = nil
+	e.dc.n = 9
+	e.codex.items = items("z9")
+	e.once(t)
+
+	if post := e.st.posts["g1"]["z9"]; !post.Open || post.ThreadID != "t10" {
+		t.Errorf("batch full: post %+v started %v", post, e.dc.started)
+	}
+
+	for _, id := range []string{"r1", "r2", "r3"} {
+		if e.st.posts["g1"][id].Format != FormatVersion {
+			t.Errorf("%s %+v", id, e.st.posts["g1"][id])
+		}
+	}
+
+	// A row of the old layout (Format below FormatVersion) still opens in place.
+	e = newEnv(t)
+	e.st.posts["g1"] = map[string]store.Post{
+		"z9": {RulingID: "z9", ThreadID: "t9", Digest: "a:b:c"},
+	}
+	e.dc.n = 9
+	e.codex.items = items("z9")
+	e.once(t)
+
+	if post := e.st.posts["g1"]["z9"]; !post.Open || post.ThreadID != "t9" ||
+		len(e.dc.started) != 0 {
+		t.Errorf("old row: post %+v started %v", post, e.dc.started)
 	}
 }

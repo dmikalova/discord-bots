@@ -114,9 +114,11 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   refusal (a 403, or the code 50083 with any status) is about that one thread:
   `Channel` must say that it is locked, which the bot cannot change without
   Manage Threads. The post keeps a Format below `FormatVersion` and the NoteID
-  `locked:<unix time>`. Once a day it is asked for again in `legacy`, and a new
-  refusal sets the marker again. A post with a marker never blocks its ruling:
-  a new thread replaces the row. A gone thread or an unknown ruling gets
+  `locked:<unix time>`, only if it was old before the refusal. Once a day it is
+  asked for again in `legacy`, and a new refusal sets the marker again. A post in
+  the new layout that a moderator locked is final and keeps its NoteID. A post with a marker never blocks its ruling:
+  a new thread replaces the row, and so it does for a row that only matches the
+  title-less heuristic when it cannot open in this run. A gone thread or an unknown ruling gets
   `FormatFinal` (3), which the bot never rewrites. A closed post of
   `FormatVersion` with no title in its digest and no `closed:` NoteID counts as
   old, which gave the posts of the first version one more try. Any other refusal

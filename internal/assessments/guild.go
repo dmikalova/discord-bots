@@ -134,7 +134,13 @@ func (s *sweep) dropped(ctx context.Context, post store.Post, closing bool, err 
 	case unknownChannel(err):
 		s.drop(ctx, post, "the thread was deleted", err)
 	case (closing || needsRewrite(post)) && s.p.lockedThread(post.ThreadID, err):
-		s.lock(ctx, post, err)
+		if needsRewrite(post) {
+			// An old post: the bot tries it again once a day.
+			s.lock(ctx, post, err)
+		} else {
+			// A post in the new layout that a moderator locked: leave it as it is.
+			s.drop(ctx, post, "the thread is locked", err)
+		}
 	default:
 		s.p.holdOff(post.ThreadID, err)
 
@@ -195,15 +201,22 @@ func (s *sweep) openPost(ctx context.Context, post store.Post, active map[string
 // post of that ruling: it opens in place. Codex sends the ruling of each other
 // post that the request asked for.
 func (s *sweep) closedPost(ctx context.Context, post store.Post) {
-	if !needsRewrite(post) || s.migrated >= MigrateBatch || s.p.paused(post.ThreadID) {
+	if !needsRewrite(post) {
 		return
 	}
 
+	full := s.migrated >= MigrateBatch || s.p.paused(post.ThreadID)
+
+	// A waiting ruling first: when its post cannot open this run, start decides.
 	if it, waits := s.waiting[post.RulingID]; waits {
-		if reopenable(post) {
+		if reopenable(post) && !full {
 			s.reopen(ctx, post, it)
 		}
 
+		return
+	}
+
+	if full {
 		return
 	}
 
@@ -248,6 +261,15 @@ func reopenable(post store.Post) bool {
 		!strings.HasPrefix(post.NoteID, lockedMark)
 }
 
+// holdsRuling reports whether a closed post keeps its ruling from getting a new
+// thread: the old bot closed it, and it opens again in place. A post of
+// FormatVersion that only matches the heuristic of the first version (no title
+// in its digest) holds nothing: if it did not open this run, the ruling gets a
+// new thread.
+func holdsRuling(post store.Post) bool {
+	return reopenable(post) && post.Format < FormatVersion
+}
+
 // count counts a rewrite toward the batch when it made a call, and keeps its
 // error.
 func (s *sweep) count(res alignResult, err error) {
@@ -288,7 +310,7 @@ func (s *sweep) start(ctx context.Context) {
 			return
 		}
 
-		if post, ok := s.posts[it.ID]; ok && (post.Open || reopenable(post)) {
+		if post, ok := s.posts[it.ID]; ok && (post.Open || holdsRuling(post)) {
 			continue
 		}
 
