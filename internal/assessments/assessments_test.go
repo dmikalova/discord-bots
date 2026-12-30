@@ -81,8 +81,11 @@ type fakeDiscord struct {
 	// files records the attachment names of each new or edited first
 	// message.
 	files []string
-	// editErr fails the edits of a channel by its ID.
-	editErr map[string]error
+	// editErr fails the edits of a channel by its ID, bodyErr the edits of the
+	// messages of a channel, sendErr the new messages of a channel and reactErr
+	// each removal of a reaction.
+	editErr, bodyErr, sendErr, archiveErr map[string]error
+	reactErr                              error
 }
 
 func (f *fakeDiscord) ThreadMemberAdd(th, user string, _ ...discordgo.RequestOption) error {
@@ -111,13 +114,13 @@ func (f *fakeDiscord) recordFiles(ch string, files []*discordgo.File) {
 	}
 }
 
-func (f *fakeDiscord) MessageReactionRemove(
-	ch, _, e, user string, _ ...discordgo.RequestOption,
+func (f *fakeDiscord) MessageReactionsRemoveEmoji(
+	ch, _, e string, _ ...discordgo.RequestOption,
 ) error {
 	f.calls++
-	f.reacts = append(f.reacts, ch+" "+e+" "+user)
+	f.reacts = append(f.reacts, ch+" "+e)
 
-	return nil
+	return f.reactErr
 }
 
 func (f *fakeDiscord) ChannelMessageDelete(ch, id string, _ ...discordgo.RequestOption) error {
@@ -130,6 +133,10 @@ func (f *fakeDiscord) ChannelMessageDelete(ch, id string, _ ...discordgo.Request
 func (f *fakeDiscord) ChannelMessageEditComplex(
 	m *discordgo.MessageEdit, _ ...discordgo.RequestOption,
 ) (*discordgo.Message, error) {
+	if err := f.bodyErr[m.Channel]; err != nil {
+		return nil, err
+	}
+
 	f.calls++
 
 	if m.AllowedMentions == nil || len(m.AllowedMentions.Parse) != 0 {
@@ -205,6 +212,10 @@ func (f *fakeDiscord) ForumThreadStartComplex(
 func (f *fakeDiscord) ChannelMessageSendComplex(
 	ch string, m *discordgo.MessageSend, _ ...discordgo.RequestOption,
 ) (*discordgo.Message, error) {
+	if err := f.sendErr[ch]; err != nil {
+		return nil, err
+	}
+
 	f.calls++
 	f.msgs++
 	f.sent = append(f.sent, ch+" "+strings.SplitN(m.Content, "\n", 2)[0])
@@ -218,6 +229,12 @@ func (f *fakeDiscord) ChannelEditComplex(
 ) (*discordgo.Channel, error) {
 	if err := f.editErr[ch]; err != nil {
 		return nil, err
+	}
+
+	if e.Archived != nil && *e.Archived {
+		if err := f.archiveErr[ch]; err != nil {
+			return nil, err
+		}
 	}
 
 	f.calls++
@@ -714,7 +731,7 @@ func TestMigrateOpenPost(t *testing.T) {
 	post := e.st.posts["g1"]["r1"]
 	if !slices.Equal(e.dc.edits, []string{"t1 name=✏️ Edit: Card r1 tags=[tag-Edit]"}) ||
 		len(e.dc.bodies) != 1 || len(e.dc.reacts) != 3 ||
-		e.dc.reacts[0] != "t1 ✅ @me" || post.Format != FormatVersion || post.DiffID == "" ||
+		e.dc.reacts[0] != "t1 ✅" || post.Format != FormatVersion || post.DiffID == "" ||
 		len(e.dc.sent) != 1 || len(e.dc.sentFull) != 1 {
 		t.Fatalf("edits %v bodies %v reacts %v sent %v post %+v",
 			e.dc.edits, e.dc.bodies, e.dc.reacts, e.dc.sent, post)

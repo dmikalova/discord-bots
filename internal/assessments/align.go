@@ -30,6 +30,9 @@ type aligner struct {
 	// complete is false while a rename waits. unarchived is true once the
 	// bot opened the archived post for its edits.
 	complete, unarchived bool
+	// rearchive is true when finish archives an opened post again. stale is
+	// true when the body waits for a card image that failed to load.
+	rearchive, stale bool
 }
 
 // align brings an existing post in step with a ruling: the title, the tags,
@@ -42,9 +45,19 @@ func (p *Poster) align(
 	ctx context.Context, guildID string, tags map[string]string, post store.Post, it Item,
 	followers []string, archived bool,
 ) (store.Post, bool, error) {
+	return p.alignWith(ctx, guildID, tags, post, it, followers, archived, archived)
+}
+
+// alignWith is align for a post that may stay open after the edits: rearchive
+// says whether it archives an opened post again.
+func (p *Poster) alignWith(
+	ctx context.Context, guildID string, tags map[string]string, post store.Post, it Item,
+	followers []string, archived, rearchive bool,
+) (store.Post, bool, error) {
 	a := &aligner{
 		p: p, guildID: guildID, post: post, it: it, followers: followers, archived: archived,
-		th: post.ThreadID, ids: tagIDs(tags, Tags(it)),
+		rearchive: rearchive,
+		th:        post.ThreadID, ids: tagIDs(tags, Tags(it)),
 	}
 
 	a.want = wantDigest(it, a.ids, followers)
@@ -81,8 +94,16 @@ func (a *aligner) plan() {
 
 // due reports whether the post needs a write.
 func (a *aligner) due() bool {
-	return a.old || a.renaming || a.tags || a.body || a.diff || a.follow || a.pin || a.note ||
-		a.post.Revision != a.it.Revision
+	forceOpen := a.archived && !a.rearchive
+
+	// An old post waits until its rename can go out: the other steps would
+	// open and archive it and use a batch slot on each run for nothing.
+	if a.old && !a.renaming && !forceOpen && a.have[partTitle] != a.want[partTitle] {
+		return false
+	}
+
+	return forceOpen || a.old || a.renaming || a.tags || a.body || a.diff || a.follow || a.pin ||
+		a.note || a.post.Revision != a.it.Revision
 }
 
 func (a *aligner) run(ctx context.Context) error {
@@ -135,7 +156,9 @@ func (a *aligner) editThread(context.Context) error {
 	}
 
 	if a.old {
-		a.p.dropBotReactions(a.th)
+		if err := a.p.dropBotReactions(a.th); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -146,18 +169,29 @@ func (a *aligner) editBody(ctx context.Context) error {
 		return nil
 	}
 
-	files := a.p.cardFiles(ctx, a.it)
+	files, imagesOK := a.p.cardFiles(ctx, a.it)
 	body, comps := Body(a.it), components(a.it)
 
-	_, err := a.p.Discord.ChannelMessageEditComplex(&discordgo.MessageEdit{
-		Channel: a.th, ID: a.th, Content: &body, Components: &comps,
-		AllowedMentions: noMentions(), Files: files, Attachments: keep(files),
-	}, noRetry)
+	edit := &discordgo.MessageEdit{
+		Channel: a.th, ID: a.th, Content: &body, Components: &comps, AllowedMentions: noMentions(),
+	}
+
+	// A failed image keeps the images that the message has, and the body stays
+	// stale so that a later run loads them again.
+	if imagesOK {
+		edit.Files, edit.Attachments = files, keep(files)
+	}
+
+	_, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry)
 	if err != nil {
 		return fmt.Errorf("edit the first message: %w", a.p.limited(a.th, err))
 	}
 
-	a.have[partBody] = a.want[partBody]
+	if imagesOK {
+		a.have[partBody] = a.want[partBody]
+	} else {
+		a.stale = true
+	}
 
 	return nil
 }
@@ -211,7 +245,7 @@ func (a *aligner) noteRevision(context.Context) error {
 // finish archives the post again, never locked, and saves the progress. The
 // revision and the layout version are saved only when every step worked.
 func (a *aligner) finish(ctx context.Context, err error) (store.Post, bool, error) {
-	if a.unarchived && !errors.Is(err, errLimited) {
+	if a.unarchived && a.rearchive {
 		yes := true
 
 		_, aerr := a.p.Discord.ChannelEditComplex(
@@ -230,7 +264,7 @@ func (a *aligner) finish(ctx context.Context, err error) (store.Post, bool, erro
 	if err == nil {
 		post.Revision = a.it.Revision
 
-		if a.complete {
+		if a.complete && !a.stale {
 			post.Format = FormatVersion
 		}
 	}
@@ -239,5 +273,5 @@ func (a *aligner) finish(ctx context.Context, err error) (store.Post, bool, erro
 		err = errors.Join(err, serr)
 	}
 
-	return post, a.complete && err == nil, err
+	return post, a.complete && !a.stale && err == nil, err
 }

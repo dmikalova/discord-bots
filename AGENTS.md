@@ -102,7 +102,12 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
 - **Old posts get rewritten.** `assessment_posts.format` is the layout
   version (`FormatVersion`, 2). Each run rewrites at most 3 older posts in a
   server, open ones first: title, first message with the button, diff
-  message, tags, and it removes the bot's own ✅ 🏁 ❌ reactions. A closed
+  message, tags, and it removes every ✅ 🏁 ❌ reaction, also the votes of people (the
+  bot needs Manage Messages, and logs once if Discord refuses). An old closed
+  post of a ruling that waits again is rewritten before its new thread starts.
+  A thread that Discord does not know any more (404, code 10003) counts as
+  closed. A failed card image keeps the images that the message has, and the
+  body is tried again on a later run. A closed
   post is opened, edited and archived again in the same run, not locked. The
   ended ruling of a closed post comes from Codex through `legacy`.
 - **Never wait for a Discord rate limit.** Discord allows 2 renames of a

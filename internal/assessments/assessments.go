@@ -172,8 +172,8 @@ type Discord interface {
 		options ...discordgo.RequestOption,
 	) (*discordgo.Message, error)
 	ChannelMessagePin(channelID, messageID string, options ...discordgo.RequestOption) error
-	MessageReactionRemove(
-		channelID, messageID, emojiID, userID string,
+	MessageReactionsRemoveEmoji(
+		channelID, messageID, emojiID string,
 		options ...discordgo.RequestOption,
 	) error
 	ThreadMemberAdd(threadID, memberID string, options ...discordgo.RequestOption) error
@@ -227,6 +227,9 @@ type Poster struct {
 	renames map[string][]time.Time
 	// tagWarned are the forums whose tag failure the poster logged.
 	tagWarned map[string]bool
+	// reactWarned is true once the poster logged a refused removal of the
+	// emoji votes.
+	reactWarned bool
 }
 
 // pinRetry is the wait after a failed pin. A pin fails until a server admin
@@ -719,8 +722,9 @@ func wantDigest(it Item, ids []string, followers []string) [parts]string {
 func (p *Poster) create(
 	ctx context.Context, guildID string, forum *discordgo.Channel, tags map[string]string,
 	it Item, followers []string,
-) error {
+) (bool, error) {
 	ids := tagIDs(tags, Tags(it))
+	files, imagesOK := p.cardFiles(ctx, it)
 
 	th, err := p.Discord.ForumThreadStartComplex(
 		forum.ID,
@@ -733,17 +737,22 @@ func (p *Poster) create(
 			Content:         Body(it),
 			Components:      components(it),
 			AllowedMentions: noMentions(),
-			Files:           p.cardFiles(ctx, it),
+			Files:           files,
 		},
 		noRetry,
 	)
 	if err != nil {
-		return fmt.Errorf("start a post: %w", err)
+		return false, fmt.Errorf("start a post: %w", err)
 	}
 
 	want := wantDigest(it, ids, followers)
 	// The diff message and the followers come next.
 	want[partDiff], want[partFollowers] = "", ""
+
+	if !imagesOK {
+		// A card image failed to load: the next run writes the body again.
+		want[partBody] = ""
+	}
 
 	post := store.Post{
 		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision,
@@ -752,12 +761,12 @@ func (p *Poster) create(
 
 	// Save first: a failure later must not start a second thread.
 	if err := p.savePost(ctx, guildID, post); err != nil {
-		return err
+		return true, err
 	}
 
 	_, _, err = p.align(ctx, guildID, tags, post, it, followers, false)
 
-	return err
+	return true, err
 }
 
 // pin pins the first message of a post, so that it is easy to find after a
@@ -797,6 +806,19 @@ func (p *Poster) tryPin(threadID string) bool {
 	p.pinTried[threadID] = p.clock()
 
 	return false
+}
+
+// unknownChannel reports whether Discord says that the thread does not exist
+// any more: it was deleted.
+func unknownChannel(err error) bool {
+	var re *discordgo.RESTError
+
+	if !errors.As(err, &re) || re.Response == nil ||
+		re.Response.StatusCode != http.StatusNotFound {
+		return false
+	}
+
+	return re.Message == nil || re.Message.Code == discordgo.ErrCodeUnknownChannel
 }
 
 // gone reports whether Discord answered 404: the message is already deleted.
@@ -848,7 +870,8 @@ func (p *Poster) reviseNote(guildID, threadID, oldID string, it Item) (string, e
 		return oldID, err
 	}
 
-	if oldID != "" {
+	// A close note is no revision note: it stays.
+	if oldID != "" && !strings.HasPrefix(oldID, closedMark) {
 		if err := p.Discord.ChannelMessageDelete(
 			threadID,
 			oldID,
@@ -866,20 +889,30 @@ func (p *Poster) reviseNote(guildID, threadID, oldID string, it Item) (string, e
 // of each post.
 var botReactions = []string{"✅", "🏁", "❌"}
 
-// dropBotReactions removes the reactions of the bot from the first message of
-// an old post. The emoji votes are gone.
-func (p *Poster) dropBotReactions(threadID string) {
+// dropBotReactions removes every ✅ 🏁 ❌ reaction, the bot's and the votes
+// of people, from the first message of an old post. The emoji votes are gone.
+// It needs Manage Messages: a refusal is logged once. Only a rate limit is an
+// error.
+func (p *Poster) dropBotReactions(threadID string) error {
 	for _, e := range botReactions {
-		if err := p.Discord.MessageReactionRemove(
-			threadID,
-			threadID,
-			e,
-			"@me",
-			noRetry,
-		); err != nil {
-			p.Log.Debug("remove a reaction of the bot", "thread", threadID, "error", err)
+		err := p.Discord.MessageReactionsRemoveEmoji(threadID, threadID, e, noRetry)
+		if err == nil {
+			continue
+		}
+
+		if err = p.limited(threadID, err); errors.Is(err, errLimited) {
+			return err
+		}
+
+		if !p.reactWarned {
+			p.reactWarned = true
+
+			p.Log.Warn("remove the emoji votes from an old post: the bot needs Manage Messages",
+				"thread", threadID, "error", err)
 		}
 	}
+
+	return nil
 }
 
 // closedOutcome maps the status of a ruling in the answer of an old Codex to
@@ -893,11 +926,17 @@ func closedOutcome(status string) string {
 	return ""
 }
 
+// closedMark starts the NoteID of a post whose close note went out, so that
+// a retry of the archive does not send it again.
+const closedMark = "closed:"
+
 // close ends the post of a ruling that left the waiting rulings: the title
 // and the tags show the outcome, a note says it, and the post is archived,
-// not locked, so that people can still reply.
+// not locked, so that people can still reply. archived says that the post
+// is archived already: the first edit opens it.
 func (p *Poster) close(
 	ctx context.Context, guildID string, tags map[string]string, post store.Post, ans answer,
+	archived bool,
 ) error {
 	th := post.ThreadID
 	e, has := ans.Ended[post.RulingID]
@@ -909,18 +948,34 @@ func (p *Poster) close(
 
 		outcome = e.Outcome
 
-		post, complete, err = p.align(ctx, guildID, tags, post, e, ans.Followers, false)
+		post, complete, err = p.alignWith(
+			ctx, guildID, tags, post, e, ans.Followers, archived, false,
+		)
 		if err != nil {
 			return err
 		}
+	} else if archived {
+		no := false
+		if _, err := p.Discord.ChannelEditComplex(th,
+			&discordgo.ChannelEdit{Archived: &no, Locked: &no}, noRetry); err != nil {
+			return fmt.Errorf("open the post to close it: %w", p.limited(th, err))
+		}
 	}
 
-	// A note before the archive: an archived post takes no message.
-	_, err := p.Discord.ChannelMessageSendComplex(th, &discordgo.MessageSend{
-		Content: CloseNote(outcome), AllowedMentions: noMentions(),
-	}, noRetry)
-	if err != nil {
-		return fmt.Errorf("note the close: %w", p.limited(th, err))
+	// A note before the archive: an archived post takes no message. A retry
+	// of the archive sends it only once.
+	if !strings.HasPrefix(post.NoteID, closedMark) {
+		m, err := p.Discord.ChannelMessageSendComplex(th, &discordgo.MessageSend{
+			Content: CloseNote(outcome), AllowedMentions: noMentions(),
+		}, noRetry)
+		if err != nil {
+			return fmt.Errorf("note the close: %w", p.limited(th, err))
+		}
+
+		post.NoteID = closedMark + m.ID
+		if err := p.savePost(ctx, guildID, post); err != nil {
+			return err
+		}
 	}
 
 	yes := true
@@ -939,10 +994,10 @@ func (p *Poster) close(
 }
 
 // migrateClosed rewrites a closed post of an old layout from the ended ruling
-// that Codex sent.
+// that Codex sent. It returns the post as it is now.
 func (p *Poster) migrateClosed(
 	ctx context.Context, guildID string, tags map[string]string, post store.Post, ans answer,
-) error {
+) (store.Post, error) {
 	e, ok := ans.Ended[post.RulingID]
 	if !ok {
 		// Codex does not know the ruling: nothing to rewrite, and no reason to
@@ -952,10 +1007,19 @@ func (p *Poster) migrateClosed(
 
 		post.Format = FormatVersion
 
-		return p.savePost(ctx, guildID, post)
+		return post, p.savePost(ctx, guildID, post)
 	}
 
-	_, _, err := p.align(ctx, guildID, tags, post, e, ans.Followers, true)
+	return p.rewriteClosed(ctx, guildID, tags, post, e, ans.Followers)
+}
 
-	return err
+// rewriteClosed brings a closed post in step with a ruling and archives it
+// again, not locked. It returns the post as it is now.
+func (p *Poster) rewriteClosed(
+	ctx context.Context, guildID string, tags map[string]string, post store.Post, it Item,
+	followers []string,
+) (store.Post, error) {
+	out, _, err := p.align(ctx, guildID, tags, post, it, followers, true)
+
+	return out, err
 }

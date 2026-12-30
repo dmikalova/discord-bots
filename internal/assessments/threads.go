@@ -67,14 +67,15 @@ func (p *Poster) wake(threadID string, active map[string]bool) error {
 }
 
 // cardFiles downloads the card images of a ruling, at most maxImages. An
-// image that fails to load is left out.
-func (p *Poster) cardFiles(ctx context.Context, it Item) []*discordgo.File {
+// image that fails to load is left out, and ok is false: the caller must not
+// replace the images that the message has with fewer.
+func (p *Poster) cardFiles(ctx context.Context, it Item) (files []*discordgo.File, ok bool) {
 	urls := it.Images
 	if len(urls) > maxImages {
 		urls = urls[:maxImages]
 	}
 
-	files := make([]*discordgo.File, 0, len(urls))
+	files = make([]*discordgo.File, 0, len(urls))
 
 	for i, u := range urls {
 		f, err := p.cardFile(ctx, u)
@@ -89,7 +90,7 @@ func (p *Poster) cardFiles(ctx context.Context, it Item) []*discordgo.File {
 		files = append(files, f)
 	}
 
-	return files
+	return files, len(files) == len(urls)
 }
 
 func (p *Poster) cardFile(ctx context.Context, url string) (*discordgo.File, error) {
