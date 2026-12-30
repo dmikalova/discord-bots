@@ -700,16 +700,7 @@ func digestOf(post store.Post) [parts]string {
 }
 
 // wantDigest is the digest of what the post should show.
-func wantDigest(it Item, ids []string, followers []string, v2 bool) [parts]string {
-	body := Body(it)
-	if v2 {
-		body = BodyV2(it)
-	}
-
-	if len(it.Images) > 0 {
-		body += "\n" + strings.Join(it.Images, "\n")
-	}
-
+func wantDigest(it Item, ids []string, followers []string, l layout) [parts]string {
 	var d [parts]string
 
 	d[partTitle] = hash(Title(it))
@@ -718,10 +709,7 @@ func wantDigest(it Item, ids []string, followers []string, v2 bool) [parts]strin
 		d[partTags] = hash(strings.Join(ids, ","))
 	}
 
-	d[partBody] = hash(body + "\n" + it.URL)
-	if v2 {
-		d[partBody] = v2Mark + d[partBody]
-	}
+	d[partBody] = bodyPart(it, l)
 
 	if diff := DiffBody(it); diff != "" {
 		d[partDiff] = hash(diff)
@@ -758,7 +746,7 @@ func (p *Poster) create(
 		return false, fmt.Errorf("start a post: %w", err)
 	}
 
-	want := wantDigest(it, ids, followers, true)
+	want := wantDigest(it, ids, followers, layoutV2)
 	// The diff message and the followers come next.
 	want[partDiff], want[partFollowers] = "", ""
 

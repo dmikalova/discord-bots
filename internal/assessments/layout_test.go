@@ -5,9 +5,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/bwmarrin/discordgo"
+
+	"github.com/dmikalova/discord-bots/internal/store"
 )
 
 func TestSourceLine(t *testing.T) {
@@ -135,9 +136,26 @@ func TestNewPostIsV2(t *testing.T) {
 	}
 }
 
-// A post of the classic layout stays classic: Discord does not turn it into
-// Components V2.
-func TestExistingPostStaysClassic(t *testing.T) {
+// classicPost turns the post of a ruling into one of the classic layout that
+// the bot did not try to convert, as the live ones are.
+func classicPost(e *env, it Item) {
+	post := e.st.posts["g1"][it.ID]
+	parts := strings.Split(post.Digest, ":")
+	parts[partBody] = bodyPart(it, layoutClassic)
+	post.Digest = strings.Join(parts, ":")
+	e.st.posts["g1"][it.ID] = post
+}
+
+func errBadRequest() error {
+	return &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusBadRequest}}
+}
+
+func bodyLayout(e *env, id string) layout {
+	return layoutOf(digestOf(e.st.posts["g1"][id])[partBody])
+}
+
+// An open classic post gets one try to become V2, and then costs nothing.
+func TestOpenClassicPostConverts(t *testing.T) {
 	var code atomic.Int32
 
 	code.Store(http.StatusOK)
@@ -149,49 +167,108 @@ func TestExistingPostStaysClassic(t *testing.T) {
 	it.Images = []string{images.URL + "/a.webp"}
 	e.codex.items = []Item{it}
 	e.once(t)
+	classicPost(e, it)
 
-	// Make the post one of the classic layout, as the live ones are.
-	post := e.st.posts["g1"]["r1"]
-	parts := strings.Split(post.Digest, ":")
-	parts[partBody] = hash(Body(it) + "\n" + it.Images[0] + "\n" + it.URL)
-	post.Digest = strings.Join(parts, ":")
-	e.st.posts["g1"]["r1"] = post
+	e.dc.reset()
+	e.once(t)
+
+	ed := e.dc.edited
+	if len(ed) != 1 || e.dc.v2Tries != 1 || *ed[0].Content != "" ||
+		ed[0].Flags != discordgo.MessageFlagsIsComponentsV2 || len(*ed[0].Components) != 3 ||
+		len(ed[0].Files) != 1 || ed[0].Attachments == nil || bodyLayout(e, "r1") != layoutV2 {
+		t.Fatalf("edited %+v tries %d", ed, e.dc.v2Tries)
+	}
 
 	e.dc.reset()
 	e.once(t)
 
 	if e.dc.calls != 0 {
-		t.Fatalf("a classic post that is up to date: %d calls", e.dc.calls)
+		t.Errorf("calls after the conversion: %d", e.dc.calls)
+	}
+}
+
+// When Discord refuses, the same run edits the classic message, and the post
+// is never tried again.
+func TestRefusedConversionFallsBack(t *testing.T) {
+	e := newEnv(t)
+	it := item("r1")
+	e.codex.items = []Item{it}
+	e.once(t)
+	classicPost(e, it)
+
+	e.dc.v2Err = errBadRequest()
+	e.dc.reset()
+	e.once(t)
+
+	ed := e.dc.edited
+	if e.dc.v2Tries != 1 || len(ed) != 1 || ed[0].Flags != 0 ||
+		!strings.HasPrefix(*ed[0].Content, "Status: ") ||
+		len(*ed[0].Components) != 1 ||
+		bodyLayout(e, "r1") != layoutRefused {
+		t.Fatalf("edited %+v tries %d layout %v", ed, e.dc.v2Tries, bodyLayout(e, "r1"))
+	}
+
+	// Never again: no call for an unchanged post, and a new text is a classic edit.
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 || e.dc.v2Tries != 0 {
+		t.Fatalf("calls %d tries %d", e.dc.calls, e.dc.v2Tries)
 	}
 
 	it.Answer = "A new text."
 	e.codex.items = []Item{it}
 	e.once(t)
 
-	ed := e.dc.edited
-	if len(ed) != 1 || *ed[0].Content == "" || ed[0].Flags != 0 || len(*ed[0].Components) != 1 ||
-		!strings.HasPrefix(*ed[0].Content, "Status: ") {
-		t.Fatalf("edited %+v", ed)
+	if e.dc.v2Tries != 0 || len(e.dc.edited) != 1 || e.dc.edited[0].Flags != 0 ||
+		!strings.Contains(
+			*e.dc.edited[0].Content,
+			"A new text.",
+		) || bodyLayout(e, "r1") != layoutRefused {
+		t.Fatalf("edited %+v tries %d", e.dc.edited, e.dc.v2Tries)
 	}
+}
 
-	if _, ok := (*ed[0].Components)[0].(discordgo.ActionsRow); !ok {
-		t.Errorf("components %v", *ed[0].Components)
-	}
-
-	if d := digestOf(e.st.posts["g1"]["r1"]); isV2(d[partBody]) {
-		t.Errorf("digest %v", d)
-	}
-
-	// A classic post keeps its images when a download fails.
-	code.Store(http.StatusInternalServerError)
-
-	it.Answer = "Another text."
+// Another failure is no refusal: the post is tried again later.
+func TestFailedConversionIsNotARefusal(t *testing.T) {
+	e := newEnv(t)
+	it := item("r1")
 	e.codex.items = []Item{it}
-	e.dc.reset()
-	e.now = e.now.Add(time.Minute)
 	e.once(t)
+	classicPost(e, it)
 
-	if len(e.dc.edited) != 1 || e.dc.edited[0].Files != nil || e.dc.edited[0].Attachments != nil {
-		t.Fatalf("edited %+v", e.dc.edited)
+	e.dc.v2Err = &discordgo.RESTError{
+		Response: &http.Response{StatusCode: http.StatusInternalServerError},
+	}
+	_ = e.p.Once(t.Context())
+
+	if bodyLayout(e, "r1") != layoutClassic || e.dc.v2Tries != 1 {
+		t.Fatalf("layout %v tries %d", bodyLayout(e, "r1"), e.dc.v2Tries)
+	}
+}
+
+// A classic post of a ruling that ended is not converted by itself: an
+// unchanged one costs no call, and an edit that it needs tries the conversion.
+func TestEndedClassicPostConvertsOnEdit(t *testing.T) {
+	e := newEnv(t)
+	it := item("r1")
+	it.Outcome = "published"
+
+	d := wantDigest(it, nil, nil, layoutClassic)
+	post := store.Post{
+		RulingID: "r1", ThreadID: "t1", Format: FormatFinal - 1, Digest: strings.Join(d[:], ":"),
+	}
+
+	res, err := e.p.align(t.Context(), "g1", nil, post, it, nil, false)
+	if err != nil || res.Touched || e.dc.calls != 0 {
+		t.Fatalf("an unchanged ended post: %+v %v calls %d", res, err, e.dc.calls)
+	}
+
+	it.Answer = "A new text."
+	res, err = e.p.align(t.Context(), "g1", nil, post, it, nil, false)
+
+	if err != nil || e.dc.v2Tries != 1 || len(e.dc.edited) != 1 ||
+		layoutOf(digestOf(res.Post)[partBody]) != layoutV2 {
+		t.Fatalf("edited %+v tries %d: %v", e.dc.edited, e.dc.v2Tries, err)
 	}
 }

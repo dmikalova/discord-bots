@@ -535,14 +535,62 @@ func noMentions() *discordgo.MessageAllowedMentions {
 	return &discordgo.MessageAllowedMentions{}
 }
 
-// v2Mark starts the body part of the digest of a post of the Components V2
-// layout. Discord does not let an edit turn a classic message into one of
-// Components V2 (and never back), so the layout of a post is the one it was
-// created with: this mark tells it.
-const v2Mark = "v"
+// layout is the layout of the first message of a post, as the body part of the
+// digest tells it. Discord may refuse to turn a classic message into one of
+// Components V2 (and never turns it back), so the bot tries the conversion,
+// and notes the refusal.
+type layout int
 
-// isV2 reports whether the first message of the post has the V2 layout.
-func isV2(have string) bool { return strings.HasPrefix(have, v2Mark) }
+const (
+	// layoutClassic is a classic message that the bot did not try to convert.
+	layoutClassic layout = iota
+	// layoutV2 is a Components V2 message: the text, the button, the gallery.
+	layoutV2
+	// layoutRefused is a classic message that Discord refused to convert. It
+	// stays classic: the bot does not try again.
+	layoutRefused
+)
+
+// The digest prefixes of the layouts. A classic message has none.
+const (
+	v2Mark      = "v"
+	refusedMark = "c"
+)
+
+// layoutOf reads the layout from the body part of a digest.
+func layoutOf(have string) layout {
+	switch {
+	case strings.HasPrefix(have, v2Mark):
+		return layoutV2
+	case strings.HasPrefix(have, refusedMark):
+		return layoutRefused
+	}
+
+	return layoutClassic
+}
+
+// bodyPart is the body part of the digest of the first message in a layout.
+func bodyPart(it Item, l layout) string {
+	body := Body(it)
+	if l == layoutV2 {
+		body = BodyV2(it)
+	}
+
+	if len(it.Images) > 0 {
+		body += "\n" + strings.Join(it.Images, "\n")
+	}
+
+	h := hash(body + "\n" + it.URL)
+
+	switch l {
+	case layoutV2:
+		return v2Mark + h
+	case layoutRefused:
+		return refusedMark + h
+	}
+
+	return h
+}
 
 // componentsV2 is the first message of a V2 post: the text, the link button
 // and then the card images, which the files carry as attachments.

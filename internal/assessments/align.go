@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -24,7 +25,8 @@ const partialMark = "~"
 // aligner brings one existing post in step with a ruling.
 type aligner struct {
 	p         *Poster
-	v2        bool // the first message has the Components V2 layout
+	layout    layout // the layout of the first message
+	wanted    layout // the layout that the digest wants
 	guildID   string
 	post      store.Post
 	it        Item
@@ -83,8 +85,16 @@ func (p *Poster) alignWith(
 	}
 
 	a.have = digestOf(post)
-	a.v2 = isV2(a.have[partBody])
-	a.want = wantDigest(it, a.ids, followers, a.v2)
+	a.layout = layoutOf(a.have[partBody])
+	a.wanted = a.layout
+
+	// A classic post of a ruling that is open gets one try to convert it. One of
+	// a ruling that ended waits for an edit that it needs anyway.
+	if a.layout == layoutClassic && it.Outcome == "" {
+		a.wanted = layoutV2
+	}
+
+	a.want = wantDigest(it, a.ids, followers, a.wanted)
 	a.plan()
 
 	if !a.due() {
@@ -222,17 +232,21 @@ func (a *aligner) editBody(ctx context.Context) error {
 		return nil
 	}
 
-	edit := a.bodyEdit(files)
-
-	// The gallery of a V2 message names the files that it carries, so a V2 edit
-	// always sends the files that loaded: an image that failed comes with the retry.
-	if !transient || a.v2 {
-		edit.Files, edit.Attachments = files, keep(files)
+	// A classic message that the bot did not try yet becomes V2 with this edit,
+	// which it needed anyway. A refusal (400) gives the classic edit at once.
+	got := a.layout
+	if got == layoutClassic {
+		got = layoutV2
 	}
 
 	a.touched = true
 
-	_, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry)
+	err := a.sendBody(files, transient, got)
+	if a.layout == layoutClassic && refused(err) {
+		got = layoutRefused
+		err = a.sendBody(files, transient, got)
+	}
+
 	if gone(err) {
 		// The first message is deleted: there is nothing to write.
 		a.have[partBody] = a.want[partBody]
@@ -244,17 +258,41 @@ func (a *aligner) editBody(ctx context.Context) error {
 		return fmt.Errorf("edit the first message: %w", a.p.limited(a.th, err))
 	}
 
+	a.have[partBody] = bodyPart(a.it, got)
+
 	if transient {
-		a.have[partBody] = a.want[partBody] + partialMark
+		a.have[partBody] += partialMark
 
 		a.p.markImages(a.th)
 	} else {
-		a.have[partBody] = a.want[partBody]
-
 		delete(a.p.imageTried, a.th)
 	}
 
 	return nil
+}
+
+// sendBody edits the first message in a layout. The gallery of a V2 message
+// names the files that it carries, so a V2 edit always sends the files that
+// loaded: an image that failed comes with the retry. A classic edit keeps the
+// images that the message has when a download failed.
+func (a *aligner) sendBody(files []*discordgo.File, transient bool, l layout) error {
+	edit := a.bodyEdit(files, l == layoutV2)
+
+	if !transient || l == layoutV2 {
+		edit.Files, edit.Attachments = files, keep(files)
+	}
+
+	_, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry)
+
+	return err
+}
+
+// refused reports a 400 answer: Discord does not accept the edit.
+func refused(err error) bool {
+	var re *discordgo.RESTError
+
+	return errors.As(err, &re) && re.Response != nil &&
+		re.Response.StatusCode == http.StatusBadRequest
 }
 
 func (a *aligner) editDiff(context.Context) error {
@@ -357,10 +395,10 @@ func (a *aligner) finish(ctx context.Context, err error) (alignResult, error) {
 // message has the text and the button, with the images above the button. A V2
 // message has no content: the components carry the text, the button and the
 // gallery of the images.
-func (a *aligner) bodyEdit(files []*discordgo.File) *discordgo.MessageEdit {
+func (a *aligner) bodyEdit(files []*discordgo.File, v2 bool) *discordgo.MessageEdit {
 	edit := &discordgo.MessageEdit{Channel: a.th, ID: a.th, AllowedMentions: noMentions()}
 
-	if a.v2 {
+	if v2 {
 		empty, comps := "", componentsV2(a.it, files)
 		edit.Content, edit.Components = &empty, &comps
 		edit.Flags = discordgo.MessageFlagsIsComponentsV2

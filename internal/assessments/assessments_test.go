@@ -85,6 +85,9 @@ type fakeDiscord struct {
 	// messages of a channel, sendErr the new messages of a channel and reactErr
 	// each removal of a reaction.
 	editErr, bodyErr, sendErr, archiveErr map[string]error
+	// v2Err fails each edit that sets the V2 flag, and v2Tries counts them.
+	v2Err   error
+	v2Tries int
 	// locked are the threads that a moderator locked, as Channel tells.
 	locked map[string]bool
 	// strict makes the second reaction removal and the second member add of a
@@ -191,6 +194,14 @@ func (f *fakeDiscord) ChannelMessageEditComplex(
 
 	if err := f.msgErr[m.Channel+"/"+m.ID]; err != nil {
 		return nil, err
+	}
+
+	if m.Flags&discordgo.MessageFlagsIsComponentsV2 != 0 {
+		f.v2Tries++
+
+		if f.v2Err != nil {
+			return nil, f.v2Err
+		}
 	}
 
 	f.calls++
@@ -342,7 +353,7 @@ func (f *fakeDiscord) ChannelEditComplex(
 func (f *fakeDiscord) reset() {
 	f.started, f.startTags, f.starts, f.sent, f.sentFull, f.deleted = nil, nil, nil, nil, nil, nil
 	f.edits, f.bodies, f.edited, f.pins, f.reacts, f.joins, f.files = nil, nil, nil, nil, nil, nil, nil
-	f.calls, f.adds, f.removals = 0, 0, 0
+	f.calls, f.adds, f.removals, f.v2Tries = 0, 0, 0, 0
 }
 
 // item is a waiting ruling.
@@ -799,7 +810,9 @@ func TestMigrateOpenPost(t *testing.T) {
 			e.dc.edits, e.dc.bodies, e.dc.reacts, e.dc.sent, post)
 	}
 
-	if comps := *e.dc.edited[0].Components; len(comps) != 1 {
+	// The migration converts the message to V2: the text, then the button.
+	if comps := *e.dc.edited[0].Components; len(comps) != 2 ||
+		layoutOf(digestOf(post)[partBody]) != layoutV2 {
 		t.Errorf("button missing: %v", comps)
 	}
 

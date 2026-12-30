@@ -151,12 +151,18 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   A new post is **Components V2** (flag `1<<15`, empty content, 4000 text
   characters): a text display, the button row, then a media gallery of
   `attachment://<name>` items, so that the button sits above the images. A
-  classic message cannot turn into V2 on an edit (the docs say a V2 flag
-  never goes back, and nothing says an edit sets it), so the post keeps the
-  layout it was created with: a `v` at the start of the body part of the
-  digest marks V2, and classic posts keep the 2000-character text with the
-  button below the images. The diff and note messages stay classic. A V2
+  classic message may not turn into V2 on an edit (the docs say a V2 flag
+  never goes back, and nothing says an edit sets it). A `v` at the start of
+  the body part of the digest marks V2, and classic posts keep the
+  2000-character text with the button below the images. The diff and note messages stay classic. A V2
   edit always sends the files that loaded, because the gallery names them.
+  The bot does try the conversion: an OPEN classic post gets one edit that
+  sets the flag, empties the content and sends the components and the files,
+  and a classic post of a ruling that ended or a migrated one tries it on the
+  edit that it needs anyway. A 400 answer makes the same run send the classic
+  edit, and a `c` at the start of the body part of the digest stops every
+  later try. Any other failure is no refusal. An unchanged classic post makes
+  no call.
 - **Test the store on a local database.** Set `BOTS_TEST_DATABASE_URL` to a
   database with `db/schema.hcl` applied. The test empties the assessments
   tables. Without the variable it skips.
