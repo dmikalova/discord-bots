@@ -522,6 +522,17 @@ func TestSources(t *testing.T) {
 			Item{Sources: []SourceLink{{"", ""}}, Source: "Press", SourceURL: "https://x/s"},
 			"**Source:** _[Press](https://x/s)_",
 		},
+		{
+			"bare address as text",
+			Item{
+				Sources: []SourceLink{
+					{"https://x/a", ""},
+					{"Press https://x/b", ""},
+					{"Notes", ""},
+				},
+			},
+			"**Source:** _[https://x/a](https://x/a)_ • _[Press](https://x/b)_ • _Notes_",
+		},
 		{"missing falls back", Item{Source: "Press"}, "**Source:** _Press_"},
 	}
 

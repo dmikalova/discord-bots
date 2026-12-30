@@ -394,6 +394,18 @@ func sourcesLine(sources []SourceLink) string {
 
 	for _, s := range sources[:min(len(sources), maxSources)] {
 		text, link := strings.TrimSpace(s.Text), strings.TrimSpace(s.URL)
+
+		// Codex sends a bare address as the text, with no url: it is the link.
+		if link == "" {
+			if plain, found := sourceText(text); found != "" {
+				link = found
+
+				if plain != "" {
+					text = plain
+				}
+			}
+		}
+
 		if text == "" {
 			text = link
 		}
