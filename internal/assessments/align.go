@@ -143,6 +143,13 @@ func (a *aligner) run(ctx context.Context) error {
 		}
 	}
 
+	// Last, and best effort: a limit on the reactions must not block the rest.
+	if a.old {
+		a.touched = true
+
+		a.p.dropBotReactions(a.th)
+	}
+
 	return nil
 }
 
@@ -190,14 +197,6 @@ func (a *aligner) editThread(context.Context) error {
 		}
 	}
 
-	if a.old {
-		a.touched = true
-
-		if err := a.p.dropBotReactions(a.th); err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 
@@ -233,7 +232,15 @@ func (a *aligner) editBody(ctx context.Context) error {
 
 	a.touched = true
 
-	if _, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry); err != nil {
+	_, err := a.p.Discord.ChannelMessageEditComplex(edit, noRetry)
+	if gone(err) {
+		// The first message is deleted: there is nothing to write.
+		a.have[partBody] = a.want[partBody]
+
+		return nil
+	}
+
+	if err != nil {
 		return fmt.Errorf("edit the first message: %w", a.p.limited(a.th, err))
 	}
 
@@ -273,9 +280,10 @@ func (a *aligner) addMembers(context.Context) error {
 	if a.follow {
 		a.touched = true
 
-		a.p.follow(a.th, a.followers)
-
-		a.have[partFollowers] = a.want[partFollowers]
+		// A failed add leaves the part as it is: a later run tries again.
+		if a.p.follow(a.th, a.followers) {
+			a.have[partFollowers] = a.want[partFollowers]
+		}
 	}
 
 	if a.pin {

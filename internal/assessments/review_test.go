@@ -146,8 +146,9 @@ func TestLockedOldPostIsGivenUp(t *testing.T) {
 	}
 	e.dc.n = 2
 	e.dc.editErr["t1"] = errForbidden(50083)
+	e.dc.locked = map[string]bool{"t1": true}
 	e.dc.editErr["t2"] = errForbidden(50013)
-	e.dc.locked = map[string]bool{"t2": true}
+	e.dc.locked["t2"] = true
 	e.codex.ended["r2"] = ended(item("r2"), "published")
 	e.codex.items = items("r1")
 
@@ -521,7 +522,7 @@ func TestEmojiVotesAreRemoved(t *testing.T) {
 		t.Errorf("reacts %v", e.dc.reacts)
 	}
 
-	if strings.Count(logs.String(), "Manage Messages") != 1 {
+	if strings.Count(logs.String(), "emoji votes") != 1 {
 		t.Errorf("log %q", logs.String())
 	}
 }

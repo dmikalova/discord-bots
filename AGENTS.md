@@ -111,8 +111,8 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   closed. A card image with a 404 or 410 answer is left out for good. Any other failure
   keeps the images that the message has and tries again once an hour.
   An old post, or a post that closes, is given up (closed, logged) only when the
-  refusal is about that one thread: the code 50083 with any status, or a 403
-  while `Channel` says the thread is locked. Any other refusal pauses the thread
+  refusal (a 403, or the code 50083 with any status) is about that one thread:
+  `Channel` must say that it is locked. Any other refusal pauses the thread
   for an hour. Only a post that the old bot closed (no `closed:` NoteID) opens
   in place. A closed
   post is opened, edited and archived again in the same run, not locked. The
@@ -122,7 +122,13 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   run (the digest stays different). The REST session does not retry a 429
   (`ShouldRetryOnRateLimit` is off, and each call passes `noRetry`), because
   discordgo would sleep for the whole `retry_after`. The poster pauses the
-  thread or forum until `retry_after` is over and logs it at warn.
+  thread or forum until `retry_after` is over and logs it at warn. Only the
+  removal of the emoji votes and the adds of followers pass `retryOn`, because
+  Discord limits them per channel and their waits are short. The votes are
+  removed last and are best effort. A failed add leaves the followers part of
+  the digest for a later run. Without the list of active threads a run edits,
+  closes and starts nothing. A 404 with code 10008 on the first message is
+  final, and a deleted diff message is sent again.
 - **Each open post has the reviewers who opted in as members.** A judge or
   an editor turns it on in the Codex review queue (default off), because
   Discord notifies each add. Codex sends their Discord accounts

@@ -67,6 +67,11 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 	}
 
 	active := p.active(guildID)
+	if active == nil {
+		// Without the list of active threads no post is edited, closed or
+		// started in this run.
+		return nil
+	}
 
 	// The open posts first, then the closed posts to rewrite, then the new
 	// posts.

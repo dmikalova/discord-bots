@@ -234,6 +234,8 @@ type Poster struct {
 	// reactWarned is true once the poster logged a refused removal of the
 	// emoji votes.
 	reactWarned bool
+	// followWarned are the posts whose failed follower add the poster logged.
+	followWarned map[string]bool
 }
 
 // pinRetry is the wait after a failed pin. A pin fails until a server admin
@@ -872,15 +874,11 @@ func forbidden(err error) bool {
 		(errCode(err) == codeMissingAccess || errCode(err) == codeMissingPermissions)
 }
 
-// lockedThread reports whether a refusal is about that one thread: Discord
-// sends the code 50083 with any status, and for a 403 the channel itself must
-// say that it is locked. A 403 on the whole forum is no such refusal.
+// lockedThread reports whether a refusal is about that one thread: the channel
+// itself must say that it is locked. A 403 on the whole forum is no such
+// refusal, and the code 50083 alone is not either.
 func (p *Poster) lockedThread(threadID string, err error) bool {
-	if errCode(err) == codeThreadArchived {
-		return true
-	}
-
-	if !forbidden(err) {
+	if !forbidden(err) && errCode(err) != codeThreadArchived {
 		return false
 	}
 
@@ -906,12 +904,14 @@ func (p *Poster) holdOff(threadID string, err error) {
 		"thread", threadID, "error", err)
 }
 
-// gone reports whether Discord answered 404: the message is already deleted.
+// gone reports whether Discord answered 404 with the code 10008: the message
+// is deleted.
 func gone(err error) bool {
 	var re *discordgo.RESTError
 
 	return errors.As(err, &re) && re.Response != nil &&
-		re.Response.StatusCode == http.StatusNotFound
+		re.Response.StatusCode == http.StatusNotFound && re.Message != nil &&
+		re.Message.Code == discordgo.ErrCodeUnknownMessage
 }
 
 // diffMessage sends, edits or deletes the diff message of a post, and returns
@@ -974,30 +974,26 @@ func (p *Poster) reviseNote(guildID, threadID, oldID string, it Item) (string, e
 // of each post.
 var botReactions = []string{"✅", "🏁", "❌"}
 
+// retryOn lets discordgo wait for a rate limit and try again. Discord limits the
+// reactions and the thread members of a channel to a few for each second, so
+// the wait is short, and only these calls ask for it.
+var retryOn = discordgo.WithRetryOnRatelimit(true)
+
 // dropBotReactions removes every ✅ 🏁 ❌ reaction, the bot's and the votes
 // of people, from the first message of an old post. The emoji votes are gone.
-// It needs Manage Messages: a refusal is logged once. Only a rate limit is an
-// error.
-func (p *Poster) dropBotReactions(threadID string) error {
+// It is best effort: it needs Manage Messages, a failure is logged once, and
+// the post counts as rewritten without it.
+func (p *Poster) dropBotReactions(threadID string) {
 	for _, e := range botReactions {
-		err := p.Discord.MessageReactionsRemoveEmoji(threadID, threadID, e, noRetry)
-		if err == nil {
+		err := p.Discord.MessageReactionsRemoveEmoji(threadID, threadID, e, retryOn)
+		if err == nil || p.reactWarned {
 			continue
 		}
 
-		if err = p.limited(threadID, err); errors.Is(err, errLimited) {
-			return err
-		}
+		p.reactWarned = true
 
-		if !p.reactWarned {
-			p.reactWarned = true
-
-			p.Log.Warn("remove the emoji votes from an old post: the bot needs Manage Messages",
-				"thread", threadID, "error", err)
-		}
+		p.Log.Warn("remove the emoji votes from an old post", "thread", threadID, "error", err)
 	}
-
-	return nil
 }
 
 // closedOutcome maps the status of a ruling in the answer of an old Codex to

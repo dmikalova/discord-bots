@@ -126,6 +126,7 @@ func TestArchivedCodeWithStatus400GivesUpAClose(t *testing.T) {
 	e.codex.items = items("r1")
 	e.once(t)
 
+	e.dc.locked = map[string]bool{"t1": true}
 	e.dc.editErr["t1"] = &discordgo.RESTError{
 		Response: &http.Response{StatusCode: http.StatusBadRequest},
 		Message:  &discordgo.APIErrorMessage{Code: 50083},
@@ -209,5 +210,158 @@ func TestLockedWaitingPostIsRetriedOnceAnHour(t *testing.T) {
 
 	if strings.Count(logs.String(), "try again in an hour") != 2 {
 		t.Errorf("log %q", logs.String())
+	}
+}
+
+func TestReactionsAndMembersWaitForTheirLimit(t *testing.T) {
+	e := newEnv(t)
+	e.st.posts["g1"] = map[string]store.Post{
+		"r1": {
+			RulingID: "r1",
+			ThreadID: "t1",
+			Open:     true,
+			Pinned:   true,
+			Revision: 1,
+			Digest:   "a:b",
+		},
+	}
+	e.dc.n = 1
+	e.dc.strict = true
+	e.codex.items = items("r1")
+
+	e.once(t)
+
+	// The second reaction and the second member add get a 429 unless they wait.
+	if len(e.dc.reacts) != 3 || len(e.dc.joins) != 2 ||
+		e.st.posts["g1"]["r1"].Format != FormatVersion {
+		t.Errorf("reacts %v joins %v post %+v", e.dc.reacts, e.dc.joins, e.st.posts["g1"]["r1"])
+	}
+}
+
+func TestReactionsComeLastAndAreBestEffort(t *testing.T) {
+	e := newEnv(t)
+	e.st.posts["g1"] = map[string]store.Post{
+		"r1": {
+			RulingID: "r1",
+			ThreadID: "t1",
+			Open:     true,
+			Pinned:   true,
+			Revision: 1,
+			Digest:   "a:b",
+		},
+	}
+	e.dc.n = 1
+	e.dc.reactErr = errLimit(time.Hour)
+	e.codex.items = items("r1")
+
+	e.once(t)
+
+	// The body is written and the post is in the new layout, though no reaction
+	// could go.
+	if len(e.dc.bodies) != 1 || e.st.posts["g1"]["r1"].Format != FormatVersion {
+		t.Errorf("bodies %v post %+v", e.dc.bodies, e.st.posts["g1"]["r1"])
+	}
+}
+
+func TestFailedFollowerAddIsRetried(t *testing.T) {
+	e := newEnv(t)
+
+	var logs strings.Builder
+
+	e.p.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	e.dc.addErr = &discordgo.RESTError{Response: &http.Response{StatusCode: 503}}
+	e.codex.items = items("r1")
+
+	e.once(t)
+	e.once(t)
+
+	if digestOf(e.st.posts["g1"]["r1"])[partFollowers] != "" ||
+		strings.Count(logs.String(), "add a follower") != 1 {
+		t.Fatalf("post %+v log %q", e.st.posts["g1"]["r1"], logs.String())
+	}
+
+	// A user that cannot join (a 404) is no failure.
+	e.dc.addErr = &discordgo.RESTError{Response: &http.Response{StatusCode: 404}}
+	e.once(t)
+
+	if digestOf(e.st.posts["g1"]["r1"])[partFollowers] == "" {
+		t.Errorf("post %+v", e.st.posts["g1"]["r1"])
+	}
+}
+
+func TestNoActiveListNoEdits(t *testing.T) {
+	e := newEnv(t)
+	e.codex.items = items("r1")
+	e.once(t)
+
+	e.dc.activeErr = fmt.Errorf("boom")
+	e.codex.items = items("r2")
+	e.codex.ended["r1"] = ended(item("r1"), "published")
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 || len(e.dc.started) != 0 || !e.st.posts["g1"]["r1"].Open {
+		t.Errorf("calls %d started %v", e.dc.calls, e.dc.started)
+	}
+}
+
+func TestArchivedCodeAloneIsNotLocked(t *testing.T) {
+	e := newEnv(t)
+	e.codex.items = items("r1")
+	e.once(t)
+
+	e.dc.editErr["t1"] = &discordgo.RESTError{
+		Response: &http.Response{StatusCode: http.StatusBadRequest},
+		Message:  &discordgo.APIErrorMessage{Code: 50083},
+	}
+	e.codex.items = nil
+	e.codex.ended["r1"] = ended(item("r1"), "published")
+
+	_ = e.p.Once(t.Context())
+
+	if !e.st.posts["g1"]["r1"].Open {
+		t.Errorf("an unlocked thread was given up: %+v", e.st.posts["g1"]["r1"])
+	}
+}
+
+func errUnknownMessage() error {
+	return &discordgo.RESTError{
+		Response: &http.Response{StatusCode: http.StatusNotFound},
+		Message:  &discordgo.APIErrorMessage{Code: discordgo.ErrCodeUnknownMessage},
+	}
+}
+
+func TestDeletedMessages(t *testing.T) {
+	e := newEnv(t)
+	it := item("r1")
+	it.Change = "edit"
+	it.AnswerDiff = []DiffPart{{"=", "Text "}, {"-", "r1"}, {"+", "r1b"}}
+	e.codex.items = []Item{it}
+	e.once(t)
+
+	// The diff message is deleted: the next edit of it sends a new one.
+	old := e.st.posts["g1"]["r1"].DiffID
+	e.dc.msgErr = map[string]error{"t1/" + old: errUnknownMessage()}
+	it.AnswerDiff = []DiffPart{{"=", "Text "}, {"-", "r1"}, {"+", "r1c"}}
+	e.codex.items = []Item{it}
+	e.dc.reset()
+	e.once(t)
+
+	if id := e.st.posts["g1"]["r1"].DiffID; id == "" || id == old || len(e.dc.sent) != 1 {
+		t.Errorf("diff id %q, was %q, sent %v", id, old, e.dc.sent)
+	}
+
+	// The first message is deleted: the body counts as written, with no error.
+	e.dc.msgErr = map[string]error{"t1/t1": errUnknownMessage()}
+	it.Answer = "A new text."
+	e.codex.items = []Item{it}
+	e.dc.reset()
+	e.once(t)
+
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Errorf("calls for a deleted first message: %d", e.dc.calls)
 	}
 }

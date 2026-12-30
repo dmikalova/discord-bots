@@ -86,11 +86,44 @@ type fakeDiscord struct {
 	// each removal of a reaction.
 	editErr, bodyErr, sendErr, archiveErr map[string]error
 	// locked are the threads that a moderator locked, as Channel tells.
-	locked   map[string]bool
-	reactErr error
+	locked map[string]bool
+	// strict makes the second reaction removal and the second member add of a
+	// run fail with a 429 unless they ask to wait. addErr fails each member
+	// add, activeErr the list of the active threads, msgErr the edits of a
+	// message by "channel/id".
+	strict            bool
+	adds, removals    int
+	addErr, activeErr error
+	msgErr            map[string]error
+	reactErr          error
 }
 
-func (f *fakeDiscord) ThreadMemberAdd(th, user string, _ ...discordgo.RequestOption) error {
+// limitHit tells whether a call gets a 429: with strict limits every call after
+// the first one of its kind does, unless it asks to wait for the limit.
+func (f *fakeDiscord) limitHit(n int, opts []discordgo.RequestOption) error {
+	cfg := &discordgo.RequestConfig{}
+	for _, o := range opts {
+		o(cfg)
+	}
+
+	if f.strict && n > 1 && !cfg.ShouldRetryOnRateLimit {
+		return errLimit(time.Minute)
+	}
+
+	return nil
+}
+
+func (f *fakeDiscord) ThreadMemberAdd(th, user string, opts ...discordgo.RequestOption) error {
+	f.adds++
+
+	if err := f.limitHit(f.adds, opts); err != nil {
+		return err
+	}
+
+	if f.addErr != nil {
+		return f.addErr
+	}
+
 	f.joins = append(f.joins, th+" "+user)
 
 	return nil
@@ -99,6 +132,10 @@ func (f *fakeDiscord) ThreadMemberAdd(th, user string, _ ...discordgo.RequestOpt
 func (f *fakeDiscord) GuildThreadsActive(
 	_ string, _ ...discordgo.RequestOption,
 ) (*discordgo.ThreadsList, error) {
+	if f.activeErr != nil {
+		return nil, f.activeErr
+	}
+
 	out := &discordgo.ThreadsList{}
 
 	for i := 1; i <= f.n; i++ {
@@ -117,9 +154,15 @@ func (f *fakeDiscord) recordFiles(ch string, files []*discordgo.File) {
 }
 
 func (f *fakeDiscord) MessageReactionsRemoveEmoji(
-	ch, _, e string, _ ...discordgo.RequestOption,
+	ch, _, e string, opts ...discordgo.RequestOption,
 ) error {
 	f.calls++
+	f.removals++
+
+	if err := f.limitHit(f.removals, opts); err != nil {
+		return err
+	}
+
 	f.reacts = append(f.reacts, ch+" "+e)
 
 	return f.reactErr
@@ -143,6 +186,10 @@ func (f *fakeDiscord) ChannelMessageEditComplex(
 	m *discordgo.MessageEdit, _ ...discordgo.RequestOption,
 ) (*discordgo.Message, error) {
 	if err := f.bodyErr[m.Channel]; err != nil {
+		return nil, err
+	}
+
+	if err := f.msgErr[m.Channel+"/"+m.ID]; err != nil {
 		return nil, err
 	}
 
@@ -295,7 +342,7 @@ func (f *fakeDiscord) ChannelEditComplex(
 func (f *fakeDiscord) reset() {
 	f.started, f.startTags, f.starts, f.sent, f.sentFull, f.deleted = nil, nil, nil, nil, nil, nil
 	f.edits, f.bodies, f.edited, f.pins, f.reacts, f.joins, f.files = nil, nil, nil, nil, nil, nil, nil
-	f.calls = 0
+	f.calls, f.adds, f.removals = 0, 0, 0
 }
 
 // item is a waiting ruling.

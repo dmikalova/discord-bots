@@ -23,13 +23,39 @@ const (
 
 // follow adds the followers to a post, so that it shows in their channel
 // lists. A follower who is not in the server cannot join: Discord refuses,
-// and the post goes on without them.
-func (p *Poster) follow(threadID string, followers []string) {
+// and the post goes on without them. It reports false when an add failed for a
+// reason that may pass (a rate limit, a 5xx answer or a network failure): the
+// caller tries again on a later run. The failure is logged once for each post.
+func (p *Poster) follow(threadID string, followers []string) bool {
+	ok := true
+
 	for _, id := range followers {
-		if err := p.Discord.ThreadMemberAdd(threadID, id, noRetry); err != nil {
+		err := p.Discord.ThreadMemberAdd(threadID, id, retryOn)
+		if err == nil {
+			continue
+		}
+
+		var re *discordgo.RESTError
+		if errors.As(err, &re) && re.Response != nil && re.Response.StatusCode < 500 {
 			p.Log.Debug("add a follower to a post", "thread", threadID, "user", id, "error", err)
+
+			continue
+		}
+
+		ok = false
+
+		if !p.followWarned[threadID] {
+			if p.followWarned == nil {
+				p.followWarned = map[string]bool{}
+			}
+
+			p.followWarned[threadID] = true
+
+			p.Log.Warn("add a follower to a post", "thread", threadID, "user", id, "error", err)
 		}
 	}
+
+	return ok
 }
 
 // active returns the IDs of the threads of a server that are not archived.
