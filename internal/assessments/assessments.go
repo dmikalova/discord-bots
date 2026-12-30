@@ -172,6 +172,7 @@ type Discord interface {
 		options ...discordgo.RequestOption,
 	) (*discordgo.Message, error)
 	ChannelMessagePin(channelID, messageID string, options ...discordgo.RequestOption) error
+	Channel(channelID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
 	MessageReactionsRemoveEmoji(
 		channelID, messageID, emojiID string,
 		options ...discordgo.RequestOption,
@@ -844,18 +845,65 @@ func unknownChannel(err error) bool {
 	return re.Message != nil && re.Message.Code == discordgo.ErrCodeUnknownChannel
 }
 
-// The codes of a refusal that retries cannot fix: missing access, missing
-// permissions and an archived thread.
-var refusals = []int{50001, 50013, 50083}
+// The Discord error codes of a refusal that retries cannot fix.
+const (
+	codeMissingAccess      = 50001
+	codeMissingPermissions = 50013
+	codeThreadArchived     = 50083
+	refusalRetry           = time.Hour
+)
 
-// forbidden reports whether Discord refused the bot for good on a thread, such
-// as a thread that a moderator locked.
+// errCode is the Discord error code of an error, or 0.
+func errCode(err error) int {
+	var re *discordgo.RESTError
+	if errors.As(err, &re) && re.Message != nil {
+		return re.Message.Code
+	}
+
+	return 0
+}
+
+// forbidden reports a 403 for missing access or permissions.
 func forbidden(err error) bool {
 	var re *discordgo.RESTError
 
 	return errors.As(err, &re) && re.Response != nil &&
-		re.Response.StatusCode == http.StatusForbidden && re.Message != nil &&
-		slices.Contains(refusals, re.Message.Code)
+		re.Response.StatusCode == http.StatusForbidden &&
+		(errCode(err) == codeMissingAccess || errCode(err) == codeMissingPermissions)
+}
+
+// lockedThread reports whether a refusal is about that one thread: Discord
+// sends the code 50083 with any status, and for a 403 the channel itself must
+// say that it is locked. A 403 on the whole forum is no such refusal.
+func (p *Poster) lockedThread(threadID string, err error) bool {
+	if errCode(err) == codeThreadArchived {
+		return true
+	}
+
+	if !forbidden(err) {
+		return false
+	}
+
+	ch, cerr := p.Discord.Channel(threadID, noRetry)
+
+	return cerr == nil && ch.ThreadMetadata != nil && ch.ThreadMetadata.Locked
+}
+
+// holdOff pauses a thread for refusalRetry after a refusal that is not a reason
+// to give up on it, like the wait after a failed pin.
+func (p *Poster) holdOff(threadID string, err error) {
+	if !forbidden(err) && errCode(err) != codeThreadArchived {
+		return
+	}
+
+	if p.pause == nil {
+		p.pause = map[string]time.Time{}
+	}
+
+	p.pause[threadID] = p.clock().Add(refusalRetry)
+
+	p.Log.Warn("Discord refuses the bot on a thread: try again in an hour",
+		"thread", threadID, "error", err)
 }
 
 // gone reports whether Discord answered 404: the message is already deleted.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -102,14 +103,18 @@ func (s *sweep) drop(ctx context.Context, post store.Post, why string, err error
 }
 
 // dropped reports whether the error ends the post, and gives up on it. A
-// refusal ends a post in the old layout, and a post that closes.
+// refusal ends a post in the old layout, and a post that closes, when it is
+// about that one thread: it is locked. Any other refusal, such as a 403 on the
+// whole forum, pauses the thread for an hour and goes on as an error.
 func (s *sweep) dropped(ctx context.Context, post store.Post, closing bool, err error) bool {
 	switch {
 	case unknownChannel(err):
 		s.drop(ctx, post, "the thread was deleted", err)
-	case forbidden(err) && (closing || post.Format < FormatVersion):
-		s.drop(ctx, post, "Discord refuses the bot on the thread", err)
+	case (closing || post.Format < FormatVersion) && s.p.lockedThread(post.ThreadID, err):
+		s.drop(ctx, post, "the thread is locked", err)
 	default:
+		s.p.holdOff(post.ThreadID, err)
+
 		return false
 	}
 
@@ -172,7 +177,9 @@ func (s *sweep) closedPost(ctx context.Context, post store.Post) {
 	}
 
 	if it, waits := s.waiting[post.RulingID]; waits {
-		s.reopen(ctx, post, it)
+		if reopenable(post) {
+			s.reopen(ctx, post, it)
+		}
 
 		return
 	}
@@ -195,21 +202,36 @@ func (s *sweep) reopen(ctx context.Context, post store.Post, it Item) {
 	}
 
 	res, err := s.p.alignWith(ctx, s.guildID, s.tags, post, it, s.ans.Followers, true, false)
-	if !s.afterRewrite(ctx, post, res, err) {
+	err = s.p.limited(post.ThreadID, err)
+
+	if s.dropped(ctx, post, false, err) {
 		return
 	}
 
-	out := res.Post
-	out.Open = true
+	s.count(res, err)
 
-	if err := s.p.savePost(ctx, s.guildID, out); err != nil {
-		s.fail(err)
+	// Once the thread is open the post is open, whatever failed after it: the
+	// edits of an open post finish the rest.
+	if res.Post.Open {
+		s.posts[post.RulingID] = res.Post
+		s.open++
+	}
+}
 
-		return
+// reopenable reports whether the old bot closed a post, which the new bot
+// never closes without its close note.
+func reopenable(post store.Post) bool {
+	return post.Format < FormatVersion && !strings.HasPrefix(post.NoteID, closedMark)
+}
+
+// count counts a rewrite toward the batch when it made a call, and keeps its
+// error.
+func (s *sweep) count(res alignResult, err error) {
+	if res.Touched || errors.Is(err, errLimited) {
+		s.migrated++
 	}
 
-	s.posts[out.RulingID] = out
-	s.open++
+	s.fail(err)
 }
 
 // afterRewrite counts a rewrite of a closed post toward the batch when it made
@@ -227,11 +249,7 @@ func (s *sweep) afterRewrite(
 		return false
 	}
 
-	if res.Touched || errors.Is(err, errLimited) {
-		s.migrated++
-	}
-
-	s.fail(err)
+	s.count(res, err)
 
 	return err == nil && res.Post.Format >= FormatVersion
 }
@@ -246,7 +264,7 @@ func (s *sweep) start(ctx context.Context) {
 			return
 		}
 
-		if post, ok := s.posts[it.ID]; ok && (post.Open || post.Format < FormatVersion) {
+		if post, ok := s.posts[it.ID]; ok && (post.Open || reopenable(post)) {
 			continue
 		}
 

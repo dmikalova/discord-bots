@@ -108,10 +108,13 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   opens in place as the open post of that ruling, with no new thread. Only a
   post closed in the new layout gets a new thread.
   A thread that Discord does not know any more (404, code 10003) counts as
-  closed. A card image with a 4xx answer is left out for good. A 5xx or network
-  failure keeps the images that the message has and tries again once an hour.
-  A thread that Discord refuses for good (403, codes 50001, 50013, 50083) on an
-  old post, or on a close, is given up: closed, and logged. A closed
+  closed. A card image with a 404 or 410 answer is left out for good. Any other failure
+  keeps the images that the message has and tries again once an hour.
+  An old post, or a post that closes, is given up (closed, logged) only when the
+  refusal is about that one thread: the code 50083 with any status, or a 403
+  while `Channel` says the thread is locked. Any other refusal pauses the thread
+  for an hour. Only a post that the old bot closed (no `closed:` NoteID) opens
+  in place. A closed
   post is opened, edited and archived again in the same run, not locked. The
   ended ruling of a closed post comes from Codex through `legacy`.
 - **Never wait for a Discord rate limit.** Discord allows 2 renames of a

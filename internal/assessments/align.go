@@ -97,6 +97,11 @@ func (a *aligner) plan() {
 	ended := a.it.Outcome != ""
 	// A post that an edit leaves open is alive, also when it was archived.
 	a.live = !ended && (!a.archived || !a.rearchive)
+
+	// A close note of an earlier close does not hold any more.
+	if a.live && strings.HasPrefix(a.post.NoteID, closedMark) {
+		a.post.NoteID = ""
+	}
 	partial := a.have[partBody] == a.want[partBody]+partialMark
 
 	a.old = a.post.Format < FormatVersion
@@ -168,6 +173,11 @@ func (a *aligner) editThread(context.Context) error {
 		}
 
 		a.unarchived = a.archived
+
+		// The thread is open now, so the post is: it holds a place whatever fails.
+		if a.unarchived && a.live {
+			a.post.Open = true
+		}
 
 		if a.renaming {
 			a.p.noteRename(a.th)

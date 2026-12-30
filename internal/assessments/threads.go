@@ -68,8 +68,8 @@ func (p *Poster) wake(threadID string, active map[string]bool) error {
 }
 
 // cardFiles downloads the card images of a ruling, at most maxImages. An
-// image that fails to load is left out. A 4xx answer is final: the image is
-// gone. A 5xx answer or a network failure is transient: the caller must not
+// image that fails to load is left out. A 404 or 410 answer is final: the
+// image is gone. Any other failure is transient: the caller must not
 // replace the images that the message has with fewer, and tries again later.
 func (p *Poster) cardFiles(ctx context.Context, it Item) (files []*discordgo.File, transient bool) {
 	urls := it.Images
@@ -104,11 +104,12 @@ type imageStatusError struct{ code int }
 
 func (e *imageStatusError) Error() string { return fmt.Sprintf("get the image: status %d", e.code) }
 
-// imageGone reports a 4xx answer: the image does not come back.
+// imageGone reports a 404 or 410 answer: the image does not come back. Any other
+// failure, such as a 429 or a 408, may pass.
 func imageGone(err error) bool {
 	var se *imageStatusError
 
-	return errors.As(err, &se) && se.code >= 400 && se.code < 500
+	return errors.As(err, &se) && (se.code == http.StatusNotFound || se.code == http.StatusGone)
 }
 
 func (p *Poster) cardFile(ctx context.Context, url string) (*discordgo.File, error) {

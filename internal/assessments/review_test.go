@@ -147,6 +147,7 @@ func TestLockedOldPostIsGivenUp(t *testing.T) {
 	e.dc.n = 2
 	e.dc.editErr["t1"] = errForbidden(50083)
 	e.dc.editErr["t2"] = errForbidden(50013)
+	e.dc.locked = map[string]bool{"t2": true}
 	e.codex.ended["r2"] = ended(item("r2"), "published")
 	e.codex.items = items("r1")
 
@@ -189,6 +190,7 @@ func TestCloseOfALockedPostGoesOn(t *testing.T) {
 	e.once(t)
 
 	// The post t1 is locked, and its ruling ended.
+	e.dc.locked = map[string]bool{"t1": true}
 	e.dc.editErr["t1"] = errForbidden(50013)
 	e.codex.items = list[1:]
 	e.codex.ended["r0"] = ended(list[0], "published")

@@ -85,7 +85,9 @@ type fakeDiscord struct {
 	// messages of a channel, sendErr the new messages of a channel and reactErr
 	// each removal of a reaction.
 	editErr, bodyErr, sendErr, archiveErr map[string]error
-	reactErr                              error
+	// locked are the threads that a moderator locked, as Channel tells.
+	locked   map[string]bool
+	reactErr error
 }
 
 func (f *fakeDiscord) ThreadMemberAdd(th, user string, _ ...discordgo.RequestOption) error {
@@ -121,6 +123,13 @@ func (f *fakeDiscord) MessageReactionsRemoveEmoji(
 	f.reacts = append(f.reacts, ch+" "+e)
 
 	return f.reactErr
+}
+
+func (f *fakeDiscord) Channel(id string, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
+	return &discordgo.Channel{
+		ID:             id,
+		ThreadMetadata: &discordgo.ThreadMetadata{Locked: f.locked[id]},
+	}, nil
 }
 
 func (f *fakeDiscord) ChannelMessageDelete(ch, id string, _ ...discordgo.RequestOption) error {
