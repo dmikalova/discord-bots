@@ -25,7 +25,7 @@ const (
 // and the post goes on without them.
 func (p *Poster) follow(threadID string, followers []string) {
 	for _, id := range followers {
-		if err := p.Discord.ThreadMemberAdd(threadID, id); err != nil {
+		if err := p.Discord.ThreadMemberAdd(threadID, id, noRetry); err != nil {
 			p.Log.Debug("add a follower to a post", "thread", threadID, "user", id, "error", err)
 		}
 	}
@@ -35,7 +35,7 @@ func (p *Poster) follow(threadID string, followers []string) {
 // It returns nil when Discord does not answer, so that no post opens again
 // by mistake.
 func (p *Poster) active(guildID string) map[string]bool {
-	list, err := p.Discord.GuildThreadsActive(guildID)
+	list, err := p.Discord.GuildThreadsActive(guildID, noRetry)
 	if err != nil {
 		p.Log.Warn("list the active threads", "guild", guildID, "error", err)
 
@@ -59,7 +59,7 @@ func (p *Poster) wake(threadID string, active map[string]bool) error {
 
 	no := false
 	if _, err := p.Discord.ChannelEditComplex(threadID,
-		&discordgo.ChannelEdit{Archived: &no}); err != nil {
+		&discordgo.ChannelEdit{Archived: &no}, noRetry); err != nil {
 		return fmt.Errorf("open an archived post: %w", err)
 	}
 

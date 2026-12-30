@@ -24,8 +24,7 @@ import (
 // before the bot is in 100 servers.
 const Intents = discordgo.IntentsGuilds |
 	discordgo.IntentsGuildMessages |
-	discordgo.IntentsMessageContent |
-	discordgo.IntentsGuildMessageReactions
+	discordgo.IntentsMessageContent
 
 // deckTimeout bounds the deck searches of one message.
 const deckTimeout = 5 * time.Second
@@ -42,9 +41,6 @@ type Bot struct {
 	Log     *slog.Logger
 	// MissLife is how long a reply with only misses stays. Zero means 30 s.
 	MissLife time.Duration
-	// Reactions gets each added or removed reaction in a server, with the
-	// user ID of the bot. Nil ignores the reactions.
-	Reactions func(ctx context.Context, selfID string, r *discordgo.MessageReaction, removed bool)
 
 	once  sync.Once
 	track *tracker
@@ -72,16 +68,6 @@ func (b *Bot) Run(ctx context.Context, token string) error {
 	s.AddHandler(func(s *discordgo.Session, m *discordgo.MessageDelete) {
 		if err := b.Delete(s, m.ChannelID, m.ID); err != nil {
 			b.Log.Warn("delete a reply", "error", err)
-		}
-	})
-	s.AddHandler(func(s *discordgo.Session, r *discordgo.MessageReactionAdd) {
-		if b.Reactions != nil && r.GuildID != "" && s.State.User != nil {
-			b.Reactions(ctx, s.State.User.ID, r.MessageReaction, false)
-		}
-	})
-	s.AddHandler(func(s *discordgo.Session, r *discordgo.MessageReactionRemove) {
-		if b.Reactions != nil && r.GuildID != "" && s.State.User != nil {
-			b.Reactions(ctx, s.State.User.ID, r.MessageReaction, true)
 		}
 	})
 	s.AddHandler(func(_ *discordgo.Session, r *discordgo.Ready) {

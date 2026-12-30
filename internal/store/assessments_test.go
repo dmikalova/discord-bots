@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"os"
 	"testing"
 )
@@ -50,31 +49,25 @@ func TestAssessmentsStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A new thread of the same ruling replaces the row.
 	if err := s.SavePost(ctx, "g1", Post{
 		RulingID: "r1",
-		ThreadID: "t1",
+		ThreadID: "t2",
 		Open:     false,
 		Revision: 2,
 		Digest:   "d2",
 		Pinned:   true,
-		Step:     "editor",
+		Format:   2,
+		DiffID:   "m1",
+		NoteID:   "m2",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	posts, err := s.Posts(ctx, "g1")
-	if err != nil || len(posts) != 1 || posts["r1"].Open || posts["r1"].ThreadID != "t1" ||
+	if err != nil || len(posts) != 1 || posts["r1"].Open || posts["r1"].ThreadID != "t2" ||
 		posts["r1"].Revision != 2 || posts["r1"].Digest != "d2" || !posts["r1"].Pinned ||
-		posts["r1"].Step != "editor" {
+		posts["r1"].Format != 2 || posts["r1"].DiffID != "m1" || posts["r1"].NoteID != "m2" {
 		t.Fatalf("posts = %v, %v", posts, err)
-	}
-
-	g, p, err := s.PostByThread(ctx, "t1")
-	if err != nil || g != "g1" || p.RulingID != "r1" || p.Step != "editor" {
-		t.Fatalf("post by thread = %s %+v, %v", g, p, err)
-	}
-
-	if _, _, err := s.PostByThread(ctx, "t9"); !errors.Is(err, ErrNoPost) {
-		t.Fatalf("no post: %v", err)
 	}
 }

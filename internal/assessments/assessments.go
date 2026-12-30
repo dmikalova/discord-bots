@@ -3,19 +3,16 @@
 //
 // Codex (keyforge-codex) owns the rulings, the review and the switch of
 // each server: an admin turns a server on on the Codex servers page. Once a
-// minute the bot posts its servers to the Codex bot API, and gets back the
-// servers that are on and the waiting rulings. Each server keeps at most
-// MaxOpen open posts. A post closes when its ruling stops waiting, and opens
-// again if the ruling waits again. A judge or an editor gives a verdict on
-// the Codex site, or with a reaction to the first message of a post: see
-// React.
+// minute the bot posts its servers and posts to the Codex bot API, and gets
+// back the servers that are on, the waiting rulings and the rulings that
+// ended. Each server keeps at most MaxOpen open posts. A post closes when its
+// ruling stops waiting. A ruling that waits again gets a new post. A judge or
+// an editor gives a verdict on the Codex site only.
 package assessments
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,9 +22,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -37,8 +32,15 @@ import (
 // ForumName is the name of the forum channel that gets the posts.
 const ForumName = "assessments"
 
-// MaxOpen is the most open posts in one server.
-const MaxOpen = 10
+// MaxOpen is the most open posts in one server. Posts that are open above it
+// stay open until they close, and no new post starts until fewer are open.
+const MaxOpen = 5
+
+// MigrateBatch is the most old posts that one run rewrites in one server.
+const MigrateBatch = 3
+
+// MaxLegacy is the most closed posts that one request asks Codex for.
+const MaxLegacy = 25
 
 // Interval is the time between two runs.
 const Interval = time.Minute
@@ -57,12 +59,20 @@ const (
 	maxGuilds = 200
 	// maxBody bounds the Codex answer.
 	maxBody = 8 << 20
+	// renameLimit is the most renames of one thread in renameWindow.
+	renameLimit  = 2
+	renameWindow = 10 * time.Minute
+	// maxTags is the most tags of a forum.
+	maxTags = 20
 )
 
-// Item is one ruling that waits for a review, as the Codex API gives it.
+// tagRetry is the wait after a failed change of the forum tags. Tags need the
+// Manage Channels permission, so a retry each run is wasted.
+const tagRetry = time.Hour
+
+// Item is one ruling, as the Codex API gives it.
 type Item struct {
 	ID        string   `json:"id"`
-	Kind      string   `json:"kind"`
 	Status    string   `json:"status"`
 	Step      string   `json:"step"`
 	Approvals int      `json:"approvals"`
@@ -71,32 +81,51 @@ type Item struct {
 	Answer    string   `json:"answer"`
 	Cards     []string `json:"cards"`
 	URL       string   `json:"url"`
-	// Why says how the newest revision came to be.
-	Why string `json:"why"`
-	// OriginTitle and OriginURL name the source text that a proposal
-	// rewrites.
-	OriginTitle string `json:"origin_title"`
-	OriginURL   string `json:"origin_url"`
-	// Label names the ruling in the review, such as "New Commentary".
+	// Label names the ruling in the review, such as "Edit Commentary".
 	Label string `json:"label"`
 	// Revision is the number of the newest revision.
 	Revision int `json:"revision"`
 	// QuestionDiff and AnswerDiff are the word changes of an edit.
 	QuestionDiff []DiffPart `json:"question_diff"`
 	AnswerDiff   []DiffPart `json:"answer_diff"`
-	// Reactions are the verdicts on the newest revision that reactions
-	// gave. A reaction of a person without one goes.
-	Reactions []Reaction `json:"reactions"`
 	// Images are the image URLs of the cards. The first message attaches
 	// them.
 	Images []string `json:"images"`
+
+	// Change is what the proposal does: new, edit, delete, withdraw or merge.
+	Change string `json:"change"`
+	// Title is the entry title, as the review page shows it.
+	Title string `json:"title"`
+	// StatusLabel is the status chip of the review page, such as "Draft".
+	StatusLabel string `json:"status_label"`
+	// Approvers are the judges who approved the newest revision.
+	Approvers []string `json:"approvers"`
+	// Revisions is the number of revisions.
+	Revisions int `json:"revisions"`
+	// Author is the author of the newest revision.
+	Author string `json:"author"`
+	// Note is the open note, and NoteAuthor its author.
+	Note       string `json:"note"`
+	NoteAuthor string `json:"note_author"`
+	// Asks are the open asks for changes of the newest revision.
+	Asks []Ask `json:"asks"`
+	// Source and SourceURL are the source of the newest revision.
+	Source    string `json:"source"`
+	SourceURL string `json:"source_url"`
+	// Similar is the highest percent of the same words in another record.
+	Similar    int    `json:"similar"`
+	SimilarURL string `json:"similar_url"`
+	// OriginalURL is the record that a merge goes into.
+	OriginalURL string `json:"original_url"`
+	// Outcome is how an ended ruling ended: published, merged, deleted,
+	// withdrawn or cancelled. Only the ended rulings have it.
+	Outcome string `json:"outcome"`
 }
 
-// Reaction is a verdict of a Discord user that holds.
-type Reaction struct {
-	DiscordID string `json:"discord_id"`
-	Role      string `json:"role"`
-	Verdict   string `json:"verdict"`
+// Ask is an open "asked for changes" verdict.
+type Ask struct {
+	Name string `json:"name"`
+	Note string `json:"note"`
 }
 
 // DiffPart is a run of words: "=" for words that stay, "-" for removed
@@ -109,7 +138,6 @@ type DiffPart struct {
 // Store is the part of the bot store that the poster uses.
 type Store interface {
 	Posts(ctx context.Context, guildID string) (map[string]store.Post, error)
-	PostByThread(ctx context.Context, threadID string) (string, store.Post, error)
 	SavePost(ctx context.Context, guildID string, p store.Post) error
 }
 
@@ -133,6 +161,7 @@ type Discord interface {
 		data *discordgo.MessageSend,
 		options ...discordgo.RequestOption,
 	) (*discordgo.Message, error)
+	ChannelMessageDelete(channelID, messageID string, options ...discordgo.RequestOption) error
 	ChannelEditComplex(
 		channelID string,
 		data *discordgo.ChannelEdit,
@@ -143,20 +172,10 @@ type Discord interface {
 		options ...discordgo.RequestOption,
 	) (*discordgo.Message, error)
 	ChannelMessagePin(channelID, messageID string, options ...discordgo.RequestOption) error
-	MessageReactionAdd(
-		channelID, messageID, emojiID string,
-		options ...discordgo.RequestOption,
-	) error
 	MessageReactionRemove(
 		channelID, messageID, emojiID, userID string,
 		options ...discordgo.RequestOption,
 	) error
-	MessageReactions(
-		channelID, messageID, emojiID string,
-		limit int,
-		beforeID, afterID string,
-		options ...discordgo.RequestOption,
-	) ([]*discordgo.User, error)
 	ThreadMemberAdd(threadID, memberID string, options ...discordgo.RequestOption) error
 	GuildThreadsActive(
 		guildID string,
@@ -164,13 +183,15 @@ type Discord interface {
 	) (*discordgo.ThreadsList, error)
 }
 
+// noRetry makes a request return a rate limit error at once. discordgo would
+// sleep for the whole retry_after and then retry, which can stall the poster
+// for many minutes. The poster keeps the pause itself.
+var noRetry = discordgo.WithRetryOnRatelimit(false)
+
 // Poster keeps the forum posts in step with the waiting rulings.
 type Poster struct {
 	// URL is the Codex bot API. Empty is DefaultURL.
 	URL string
-	// VerdictURL is the Codex bot API of the verdicts. Empty is
-	// DefaultVerdictURL.
-	VerdictURL string
 	// Secret is the bearer secret of the Codex bot API.
 	Secret  string
 	HTTP    *http.Client
@@ -189,20 +210,32 @@ type Poster struct {
 	// Once uses them.
 	posts map[string]map[string]store.Post
 
-	// dropped are the refused reactions that the bot removed, so that their
-	// removal events take back nothing.
-	mu      sync.Mutex
-	dropped map[string]bool
+	// ready are the servers that had a forum in the last run. asked are the
+	// closed rulings that the last request put in legacy.
+	ready map[string]bool
+	asked map[string]bool
 
 	// pinTried is the time of the last failed pin of each post. Only Once
 	// uses it. now is time.Now, or a test clock.
 	pinTried map[string]time.Time
 	now      func() time.Time
+
+	// pause is the time until which the poster leaves a thread or a forum
+	// alone, after Discord limited the rate.
+	pause map[string]time.Time
+	// renames are the times of the last renames of each thread.
+	renames map[string][]time.Time
+	// tagWarned are the forums whose tag failure the poster logged.
+	tagWarned map[string]bool
 }
 
 // pinRetry is the wait after a failed pin. A pin fails until a server admin
 // gives the bot the Pin Messages permission, so a retry each run is wasted.
 const pinRetry = time.Hour
+
+// errLimited is a call that Discord limited. The poster paused the thread or
+// the forum, and a later run retries.
+var errLimited = errors.New("limited by Discord")
 
 // Run posts once a minute until ctx ends. A failed run waits for the next.
 func (p *Poster) Run(ctx context.Context) error {
@@ -222,19 +255,27 @@ func (p *Poster) Run(ctx context.Context) error {
 	}
 }
 
+func (p *Poster) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+
+	return time.Now()
+}
+
 // Once brings the posts of every enabled server in step with the Codex API.
 func (p *Poster) Once(ctx context.Context) error {
-	mine, err := p.Discord.UserGuilds(maxGuilds, "", "", false)
+	mine, err := p.Discord.UserGuilds(maxGuilds, "", "", false, noRetry)
 	if err != nil {
 		return fmt.Errorf("list the servers of the bot: %w", err)
 	}
 
-	open, err := p.openRulings(ctx, mine)
+	req, err := p.request(ctx, mine)
 	if err != nil {
 		return err
 	}
 
-	guilds, ans, err := p.sync(ctx, mine, open)
+	guilds, ans, err := p.sync(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -250,25 +291,107 @@ func (p *Poster) Once(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// openRulings returns the rulings of the open posts in the servers of the
-// bot: Codex gives the status of each one that no longer waits.
-func (p *Poster) openRulings(ctx context.Context, mine []*discordgo.UserGuild) ([]string, error) {
-	open := []string{}
+// postRef is a post as the request to Codex reports it.
+type postRef struct {
+	RulingID string `json:"ruling_id"`
+	GuildID  string `json:"guild_id"`
+	ThreadID string `json:"thread_id"`
+	Open     bool   `json:"open"`
+}
+
+type server struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// request is the body of the request to Codex.
+type request struct {
+	Servers []server  `json:"servers"`
+	Open    []string  `json:"open"`
+	Legacy  []string  `json:"legacy"`
+	Posts   []postRef `json:"posts"`
+}
+
+// request lists the servers of the bot, the rulings of the open posts, the
+// rulings of the closed posts to rewrite and every post.
+func (p *Poster) request(ctx context.Context, mine []*discordgo.UserGuild) (request, error) {
+	req := request{
+		Servers: make([]server, 0, len(mine)),
+		Open:    []string{},
+		Legacy:  []string{},
+		Posts:   []postRef{},
+	}
+
+	waiting := map[string]bool{}
+	for _, it := range p.last.Items {
+		waiting[it.ID] = true
+	}
+
+	var lists [][]string
 
 	for _, g := range mine {
+		req.Servers = append(req.Servers, server{ID: g.ID, Name: g.Name})
+
 		posts, err := p.postsOf(ctx, g.ID)
 		if err != nil {
-			return nil, err
+			return request{}, err
 		}
 
-		for _, post := range posts {
-			if post.Open && !slices.Contains(open, post.RulingID) {
-				open = append(open, post.RulingID)
+		var old []string
+
+		for _, id := range slices.Sorted(maps.Keys(posts)) {
+			post := posts[id]
+			req.Posts = append(req.Posts, postRef{
+				RulingID: id, GuildID: g.ID, ThreadID: post.ThreadID, Open: post.Open,
+			})
+
+			switch {
+			case post.Open:
+				if !slices.Contains(req.Open, id) {
+					req.Open = append(req.Open, id)
+				}
+			case post.Format < FormatVersion && p.ready[g.ID] && !waiting[id]:
+				old = append(old, id)
 			}
+		}
+
+		lists = append(lists, old)
+	}
+
+	req.Legacy = interleave(lists, MaxLegacy)
+
+	p.asked = map[string]bool{}
+	for _, id := range req.Legacy {
+		p.asked[id] = true
+	}
+
+	return req, nil
+}
+
+// interleave takes one ruling of each list in turn, up to n rulings, so that
+// no server starves the others.
+func interleave(lists [][]string, n int) []string {
+	out := []string{}
+
+	for i := 0; len(out) < n; i++ {
+		more := false
+
+		for _, l := range lists {
+			if i < len(l) {
+				more = true
+
+				if !slices.Contains(out, l[i]) && len(out) < n {
+					out = append(out, l[i])
+				}
+			}
+		}
+
+		if !more {
+			break
 		}
 	}
 
-	return open, nil
+	return out
 }
 
 // postsOf returns a copy of the posts of a server by ruling ID. It reads the
@@ -306,40 +429,27 @@ func (p *Poster) savePost(ctx context.Context, guildID string, post store.Post) 
 }
 
 // answer is the answer of the Codex API: the servers with the assessments
-// on, the waiting rulings, and the status of each open ruling that no
-// longer waits.
+// on, the waiting rulings, and the rulings that ended.
 type answer struct {
-	Servers []string          `json:"servers"`
-	Items   []Item            `json:"items"`
-	Closed  map[string]string `json:"closed"`
+	Servers []string `json:"servers"`
+	Items   []Item   `json:"items"`
+	// Closed is the status of each open ruling that no longer waits. Codex
+	// keeps it for the old bot.
+	Closed map[string]string `json:"closed"`
+	// Ended is the ruling of each open or legacy ruling that does not wait.
+	Ended map[string]Item `json:"ended"`
 	// Followers are the Discord accounts of the judges and the editors who
 	// opted in on Codex. Each open post has them as members, so that it shows
 	// in their lists.
 	Followers []string `json:"followers"`
 }
 
-// sync posts the servers of the bot and the rulings of its open posts to
-// Codex, and returns the servers with the assessments on and the answer.
-func (p *Poster) sync(
-	ctx context.Context, mine []*discordgo.UserGuild, open []string,
-) ([]string, answer, error) {
+// sync posts the servers and the posts of the bot to Codex, and returns the
+// servers with the assessments on and the answer.
+func (p *Poster) sync(ctx context.Context, report request) ([]string, answer, error) {
 	url := p.URL
 	if url == "" {
 		url = DefaultURL
-	}
-
-	type server struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-
-	report := struct {
-		Servers []server `json:"servers"`
-		Open    []string `json:"open"`
-	}{Servers: make([]server, 0, len(mine)), Open: open}
-
-	for _, g := range mine {
-		report.Servers = append(report.Servers, server{ID: g.ID, Name: g.Name})
 	}
 
 	body, err := json.Marshal(report)
@@ -374,7 +484,7 @@ func (p *Poster) sync(
 
 	var out answer
 
-	// The Codex API sends about 1 KB for each waiting ruling.
+	// The Codex API sends about 1 KB for each ruling.
 	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&out)
 
 	if err := resp.Body.Close(); err != nil {
@@ -398,117 +508,256 @@ func (p *Poster) sync(
 	return out.Servers, out, nil
 }
 
-// guild closes the posts of the rulings that stopped waiting, then opens
-// posts for the first waiting rulings up to MaxOpen.
-func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
-	items := ans.Items
-
-	forum, err := p.forum(guildID)
-	if err != nil || forum == "" {
-		return err
-	}
-
-	posts, err := p.postsOf(ctx, guildID)
-	if err != nil {
-		return err
-	}
-
-	waiting := make(map[string]Item, len(items))
-	for _, it := range items {
-		waiting[it.ID] = it
-	}
-
-	open := 0
-	active := p.active(guildID)
-
-	for _, post := range posts {
-		if !post.Open {
-			continue
-		}
-
-		if it, ok := waiting[post.RulingID]; ok {
-			open++
-
-			if err := p.wake(post.ThreadID, active); err != nil {
-				return err
-			}
-
-			if err := p.refresh(ctx, guildID, post, it, ans.Followers); err != nil {
-				return err
-			}
-
-			continue
-		}
-
-		if err := p.close(ctx, guildID, post, ans.Closed[post.RulingID]); err != nil {
-			return err
-		}
-	}
-
-	for _, it := range items {
-		if open >= MaxOpen {
-			break
-		}
-
-		post, ok := posts[it.ID]
-
-		switch {
-		case ok && post.Open:
-			continue
-		case ok:
-			err = p.reopen(ctx, guildID, post, it, ans.Followers)
-		default:
-			err = p.create(ctx, guildID, forum, it, ans.Followers)
-		}
-
-		if err != nil {
-			return err
-		}
-
-		open++
-	}
-
-	return nil
+// paused reports whether the poster leaves the scope alone: Discord limited
+// the rate of its thread or forum.
+func (p *Poster) paused(scope string) bool {
+	return p.clock().Before(p.pause[scope])
 }
 
-// forum returns the ID of the forum named ForumName, or "" if the server has
-// none.
-func (p *Poster) forum(guildID string) (string, error) {
-	chans, err := p.Discord.GuildChannels(guildID)
+// limited turns a rate limit error of Discord into a pause of the scope and
+// errLimited. Any other error stays as it is.
+func (p *Poster) limited(scope string, err error) error {
+	var rl *discordgo.RateLimitError
+	if !errors.As(err, &rl) {
+		return err
+	}
+
+	wait := rl.RetryAfter
+	if p.pause == nil {
+		p.pause = map[string]time.Time{}
+	}
+
+	p.pause[scope] = p.clock().Add(wait)
+	p.Log.Warn("Discord limited the rate", "scope", scope, "wait", wait.String(), "route", rl.URL)
+
+	return fmt.Errorf("%w: %s for %s", errLimited, scope, wait)
+}
+
+// canRename reports whether a thread may be renamed now: Discord allows two
+// renames of a thread in ten minutes.
+func (p *Poster) canRename(threadID string) bool {
+	now := p.clock()
+	kept := slices.DeleteFunc(slices.Clone(p.renames[threadID]), func(t time.Time) bool {
+		return now.Sub(t) >= renameWindow
+	})
+
+	if len(kept) == 0 {
+		delete(p.renames, threadID)
+	} else {
+		p.renames[threadID] = kept
+	}
+
+	return len(kept) < renameLimit
+}
+
+func (p *Poster) noteRename(threadID string) {
+	if p.renames == nil {
+		p.renames = map[string][]time.Time{}
+	}
+
+	p.renames[threadID] = append(p.renames[threadID], p.clock())
+}
+
+// forum returns the forum named ForumName, and whether the server has one.
+func (p *Poster) forum(guildID string) (*discordgo.Channel, bool, error) {
+	chans, err := p.Discord.GuildChannels(guildID, noRetry)
 	if err != nil {
-		return "", fmt.Errorf("list the channels: %w", err)
+		return nil, false, fmt.Errorf("list the channels: %w", err)
 	}
 
 	for _, c := range chans {
 		if c.Type == discordgo.ChannelTypeGuildForum && strings.EqualFold(c.Name, ForumName) {
-			return c.ID, nil
+			return c, true, nil
 		}
 	}
 
-	return "", nil
+	return nil, false, nil
+}
+
+// forumTags makes sure that the forum has the tags of the posts and returns
+// their IDs by name. Creating a tag needs the Manage Channels permission.
+// When that fails the poster logs it once, posts with the tags that exist,
+// and tries again in an hour.
+func (p *Poster) forumTags(forum *discordgo.Channel) map[string]string {
+	have := map[string]string{}
+	for _, t := range forum.AvailableTags {
+		have[strings.ToLower(t.Name)] = t.ID
+	}
+
+	byName := func(have map[string]string) map[string]string {
+		out := map[string]string{}
+
+		for _, n := range TagNames {
+			if id, ok := have[strings.ToLower(n)]; ok {
+				out[n] = id
+			}
+		}
+
+		return out
+	}
+
+	var missing []string
+
+	for _, n := range TagNames {
+		if _, ok := have[strings.ToLower(n)]; !ok {
+			missing = append(missing, n)
+		}
+	}
+
+	scope := forum.ID + "/tags"
+	if len(missing) == 0 || p.paused(scope) {
+		return byName(have)
+	}
+
+	all := slices.Clone(forum.AvailableTags)
+	for _, n := range missing {
+		all = append(all, discordgo.ForumTag{Name: n})
+	}
+
+	var err error
+
+	if len(all) > maxTags {
+		err = fmt.Errorf("the forum has %d tags of %d", len(forum.AvailableTags), maxTags)
+	} else {
+		var ch *discordgo.Channel
+
+		ch, err = p.Discord.ChannelEditComplex(forum.ID,
+			&discordgo.ChannelEdit{AvailableTags: &all}, noRetry)
+		if err == nil {
+			for _, t := range ch.AvailableTags {
+				have[strings.ToLower(t.Name)] = t.ID
+			}
+
+			return byName(have)
+		}
+	}
+
+	if err = p.limited(scope, err); !errors.Is(err, errLimited) {
+		if !p.tagWarned[forum.ID] {
+			p.Log.Warn("add the tags to the forum: the posts have none until the bot may "+
+				"manage channels", "forum", forum.ID, "error", err)
+
+			if p.tagWarned == nil {
+				p.tagWarned = map[string]bool{}
+			}
+
+			p.tagWarned[forum.ID] = true
+		}
+
+		if p.pause == nil {
+			p.pause = map[string]time.Time{}
+		}
+
+		p.pause[scope] = p.clock().Add(tagRetry)
+	}
+
+	return byName(have)
+}
+
+// tagIDs returns the IDs of the tags that the forum has.
+func tagIDs(tags map[string]string, names []string) []string {
+	ids := []string{}
+
+	for _, n := range names {
+		if id, ok := tags[n]; ok {
+			ids = append(ids, id)
+		}
+	}
+
+	return ids
+}
+
+// The parts of the digest of a post, which each tell whether one thing that
+// the bot wrote is up to date.
+const (
+	partTitle = iota
+	partTags
+	partBody
+	partDiff
+	partFollowers
+	parts
+)
+
+// digestOf splits the digest of a post. A digest of an older layout has no
+// valid parts, so that every part is written again.
+func digestOf(post store.Post) [parts]string {
+	var d [parts]string
+
+	if p := strings.Split(post.Digest, ":"); len(p) == parts {
+		copy(d[:], p)
+	}
+
+	return d
+}
+
+// wantDigest is the digest of what the post should show.
+func wantDigest(it Item, ids []string, followers []string) [parts]string {
+	body := Body(it)
+	if len(it.Images) > 0 {
+		body += "\n" + strings.Join(it.Images, "\n")
+	}
+
+	var d [parts]string
+
+	d[partTitle] = hash(Title(it))
+
+	if len(ids) > 0 {
+		d[partTags] = hash(strings.Join(ids, ","))
+	}
+
+	d[partBody] = hash(body + "\n" + it.URL)
+
+	if diff := DiffBody(it); diff != "" {
+		d[partDiff] = hash(diff)
+	}
+
+	d[partFollowers] = hash(strings.Join(followers, "\n"))
+
+	return d
 }
 
 func (p *Poster) create(
-	ctx context.Context, guildID, forum string, it Item, followers []string,
+	ctx context.Context, guildID string, forum *discordgo.Channel, tags map[string]string,
+	it Item, followers []string,
 ) error {
-	th, err := p.Discord.ForumThreadStartComplex(forum,
-		&discordgo.ThreadStart{Name: Title(it), AutoArchiveDuration: archiveAfter},
-		&discordgo.MessageSend{
-			Content: Body(it), AllowedMentions: noMentions(), Files: p.cardFiles(ctx, it),
+	ids := tagIDs(tags, Tags(it))
+
+	th, err := p.Discord.ForumThreadStartComplex(
+		forum.ID,
+		&discordgo.ThreadStart{
+			Name:                Title(it),
+			AutoArchiveDuration: archiveAfter,
+			AppliedTags:         ids,
 		},
+		&discordgo.MessageSend{
+			Content:         Body(it),
+			Components:      components(it),
+			AllowedMentions: noMentions(),
+			Files:           p.cardFiles(ctx, it),
+		},
+		noRetry,
 	)
 	if err != nil {
 		return fmt.Errorf("start a post: %w", err)
 	}
 
-	p.react(th.ID, "", it.Step)
-	p.follow(th.ID, followers)
+	want := wantDigest(it, ids, followers)
+	// The diff message and the followers come next.
+	want[partDiff], want[partFollowers] = "", ""
 
-	return p.savePost(ctx, guildID, store.Post{
+	post := store.Post{
 		RulingID: it.ID, ThreadID: th.ID, Open: true, Revision: it.Revision,
-		Digest: postDigest(it, followers),
-		Pinned: p.pin(th.ID), Step: it.Step,
-	})
+		Format: FormatVersion, Digest: strings.Join(want[:], ":"),
+	}
+
+	// Save first: a failure later must not start a second thread.
+	if err := p.savePost(ctx, guildID, post); err != nil {
+		return err
+	}
+
+	_, _, err = p.align(ctx, guildID, tags, post, it, followers, false)
+
+	return err
 }
 
 // pin pins the first message of a post, so that it is easy to find after a
@@ -516,7 +765,7 @@ func (p *Poster) create(
 // ID. A pin needs the Pin Messages permission: without it the post stays
 // unpinned until a later run. It reports whether the pin worked.
 func (p *Poster) pin(threadID string) bool {
-	if err := p.Discord.ChannelMessagePin(threadID, threadID); err != nil {
+	if err := p.Discord.ChannelMessagePin(threadID, threadID, noRetry); err != nil {
 		p.Log.Warn("pin the first message of a post", "thread", threadID, "error", err)
 
 		return false
@@ -525,18 +774,16 @@ func (p *Poster) pin(threadID string) bool {
 	return true
 }
 
-// retryPin pins the first message of a post, at most once in pinRetry after
-// a failed pin. It reports whether the pin worked.
-func (p *Poster) retryPin(threadID string) bool {
-	now := time.Now
-	if p.now != nil {
-		now = p.now
-	}
+// pinDue reports whether a pin of the post may run: at most once in pinRetry
+// after a failed pin.
+func (p *Poster) pinDue(threadID string) bool {
+	t, ok := p.pinTried[threadID]
 
-	if t, ok := p.pinTried[threadID]; ok && now().Sub(t) < pinRetry {
-		return false
-	}
+	return !ok || p.clock().Sub(t) >= pinRetry
+}
 
+// tryPin pins the first message of a post and keeps the time of a failure.
+func (p *Poster) tryPin(threadID string) bool {
 	if p.pin(threadID) {
 		delete(p.pinTried, threadID)
 
@@ -547,351 +794,168 @@ func (p *Poster) retryPin(threadID string) bool {
 		p.pinTried = map[string]time.Time{}
 	}
 
-	p.pinTried[threadID] = now()
+	p.pinTried[threadID] = p.clock()
 
 	return false
 }
 
-// refresh edits an open post when its title or first message changed, and
-// notes a new revision of the ruling in the post.
-func (p *Poster) refresh(
-	ctx context.Context, guildID string, post store.Post, it Item, followers []string,
-) error {
-	d := postDigest(it, followers)
-	if post.Digest == d && post.Revision == it.Revision && post.Step == it.Step {
-		// Save only a pin that worked: an unchanged post needs no write.
-		if post.Pinned || !p.retryPin(post.ThreadID) {
-			return nil
+// gone reports whether Discord answered 404: the message is already deleted.
+func gone(err error) bool {
+	var re *discordgo.RESTError
+
+	return errors.As(err, &re) && re.Response != nil &&
+		re.Response.StatusCode == http.StatusNotFound
+}
+
+// diffMessage sends, edits or deletes the diff message of a post, and returns
+// its ID, "" if the post has none.
+func (p *Poster) diffMessage(threadID, id, text string) (string, error) {
+	switch {
+	case text == "" && id == "":
+		return "", nil
+	case text == "":
+		if err := p.Discord.ChannelMessageDelete(threadID, id, noRetry); err != nil && !gone(err) {
+			return id, err
 		}
 
-		post.Pinned = true
+		return "", nil
+	case id != "":
+		_, err := p.Discord.ChannelMessageEditComplex(&discordgo.MessageEdit{
+			Channel: threadID, ID: id, Content: &text, AllowedMentions: noMentions(),
+		}, noRetry)
+		if err == nil || !gone(err) {
+			return id, err
+		}
+	}
+
+	m, err := p.Discord.ChannelMessageSendComplex(threadID,
+		&discordgo.MessageSend{Content: text, AllowedMentions: noMentions()}, noRetry)
+	if err != nil {
+		return "", err
+	}
+
+	return m.ID, nil
+}
+
+// reviseNote posts the note of a new revision, then deletes the note before
+// it. It returns the ID of the new note.
+func (p *Poster) reviseNote(guildID, threadID, oldID string, it Item) (string, error) {
+	m, err := p.Discord.ChannelMessageSendComplex(threadID, &discordgo.MessageSend{
+		Content:         Revised(it, postLink(guildID, threadID)),
+		AllowedMentions: noMentions(),
+	}, noRetry)
+	if err != nil {
+		return oldID, err
+	}
+
+	if oldID != "" {
+		if err := p.Discord.ChannelMessageDelete(
+			threadID,
+			oldID,
+			noRetry,
+		); err != nil &&
+			!gone(err) {
+			p.Log.Warn("delete the old revision note", "thread", threadID, "error", err)
+		}
+	}
+
+	return m.ID, nil
+}
+
+// botReactions are the reactions that the old bot added to the first message
+// of each post.
+var botReactions = []string{"✅", "🏁", "❌"}
+
+// dropBotReactions removes the reactions of the bot from the first message of
+// an old post. The emoji votes are gone.
+func (p *Poster) dropBotReactions(threadID string) {
+	for _, e := range botReactions {
+		if err := p.Discord.MessageReactionRemove(
+			threadID,
+			threadID,
+			e,
+			"@me",
+			noRetry,
+		); err != nil {
+			p.Log.Debug("remove a reaction of the bot", "thread", threadID, "error", err)
+		}
+	}
+}
+
+// closedOutcome maps the status of a ruling in the answer of an old Codex to
+// an outcome.
+func closedOutcome(status string) string {
+	switch status {
+	case "published", "withdrawn", "deleted", "duplicate":
+		return status
+	}
+
+	return ""
+}
+
+// close ends the post of a ruling that left the waiting rulings: the title
+// and the tags show the outcome, a note says it, and the post is archived,
+// not locked, so that people can still reply.
+func (p *Poster) close(
+	ctx context.Context, guildID string, tags map[string]string, post store.Post, ans answer,
+) error {
+	th := post.ThreadID
+	e, has := ans.Ended[post.RulingID]
+	outcome := closedOutcome(ans.Closed[post.RulingID])
+	complete := false
+
+	if has {
+		var err error
+
+		outcome = e.Outcome
+
+		post, complete, err = p.align(ctx, guildID, tags, post, e, ans.Followers, false)
+		if err != nil {
+			return err
+		}
+	}
+
+	// A note before the archive: an archived post takes no message.
+	_, err := p.Discord.ChannelMessageSendComplex(th, &discordgo.MessageSend{
+		Content: CloseNote(outcome), AllowedMentions: noMentions(),
+	}, noRetry)
+	if err != nil {
+		return fmt.Errorf("note the close: %w", p.limited(th, err))
+	}
+
+	yes := true
+	if _, err := p.Discord.ChannelEditComplex(th,
+		&discordgo.ChannelEdit{Archived: &yes}, noRetry); err != nil {
+		return fmt.Errorf("close the post: %w", p.limited(th, err))
+	}
+
+	post.Open = false
+	if has && !complete {
+		// A rename waits: the post counts as old, so that a later run rewrites it.
+		post.Format = min(post.Format, FormatVersion-1)
+	}
+
+	return p.savePost(ctx, guildID, post)
+}
+
+// migrateClosed rewrites a closed post of an old layout from the ended ruling
+// that Codex sent.
+func (p *Poster) migrateClosed(
+	ctx context.Context, guildID string, tags map[string]string, post store.Post, ans answer,
+) error {
+	e, ok := ans.Ended[post.RulingID]
+	if !ok {
+		// Codex does not know the ruling: nothing to rewrite, and no reason to
+		// ask again.
+		p.Log.Warn("a closed post has no ended ruling in Codex", "thread", post.ThreadID,
+			"ruling", post.RulingID)
+
+		post.Format = FormatVersion
 
 		return p.savePost(ctx, guildID, post)
 	}
 
-	if post.Step != it.Step {
-		p.react(post.ThreadID, post.Step, it.Step)
-		post.Step = it.Step
-	}
+	_, _, err := p.align(ctx, guildID, tags, post, e, ans.Followers, true)
 
-	oldParts := strings.Split(post.Digest, ":")
-	newParts := strings.Split(d, ":")
-
-	// A verdict went away: an edit on the site, or a verdict taken back.
-	// A post from before the bot kept the reactions knows only its count.
-	switch {
-	case post.Revision != 0 && post.Revision != it.Revision:
-		p.prune(post.ThreadID, it, true)
-	case len(oldParts) < 3:
-		p.prune(post.ThreadID, it, false)
-	case oldParts[2] != newParts[2]:
-		p.prune(post.ThreadID, it, true)
-	}
-
-	if !post.Pinned {
-		post.Pinned = p.retryPin(post.ThreadID)
-	}
-
-	oldTitle, oldBody := oldParts[0], ""
-	if len(oldParts) > 1 {
-		oldBody = oldParts[1]
-	}
-
-	newTitle, newBody := newParts[0], newParts[1]
-
-	// A post from before the followers, or a new judge or editor.
-	if len(oldParts) < 4 || oldParts[3] != newParts[3] {
-		p.follow(post.ThreadID, followers)
-	}
-
-	// Discord allows few renames of a channel, so a rename waits for a new
-	// title.
-	if oldTitle != newTitle {
-		if _, err := p.Discord.ChannelEditComplex(post.ThreadID,
-			&discordgo.ChannelEdit{Name: Title(it)}); err != nil {
-			return fmt.Errorf("rename the post: %w", err)
-		}
-	}
-
-	if oldBody != newBody {
-		body := Body(it)
-		files := p.cardFiles(ctx, it)
-
-		if _, err := p.Discord.ChannelMessageEditComplex(&discordgo.MessageEdit{
-			Channel: post.ThreadID, ID: post.ThreadID, Content: &body,
-			AllowedMentions: noMentions(), Files: files, Attachments: keep(files),
-		}); err != nil {
-			return fmt.Errorf("edit the first message: %w", err)
-		}
-	}
-
-	// A post from before the bot kept the revision gets no revision note.
-	if post.Revision != 0 && post.Revision != it.Revision {
-		_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
-			Content:         Revised(it, postLink(guildID, post.ThreadID)),
-			AllowedMentions: noMentions(),
-		})
-		if err != nil {
-			return fmt.Errorf("note the new revision: %w", err)
-		}
-	}
-
-	post.Revision, post.Digest = it.Revision, d
-
-	return p.savePost(ctx, guildID, post)
-}
-
-// closeNotes are the last messages of a post by the status of its ruling.
-var closeNotes = map[string]string{
-	"published": "This ruling has been published.",
-	"withdrawn": "This ruling has been withdrawn.",
-	"deleted":   "This ruling has been deleted.",
-	"duplicate": "This ruling is a duplicate of another ruling. The post is closed.",
-	"draft":     "A reviewer asked for changes. The post opens again with the next revision.",
-}
-
-// CloseNote is the last message of a post whose ruling has the status.
-func CloseNote(status string) string {
-	if n, ok := closeNotes[status]; ok {
-		return n
-	}
-
-	return "This ruling no longer waits for a review. The post is closed."
-}
-
-func (p *Poster) close(ctx context.Context, guildID string, post store.Post, status string) error {
-	// A note before the archive: an archived post takes no message.
-	_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
-		Content:         CloseNote(status),
-		AllowedMentions: noMentions(),
-	})
-	if err != nil {
-		return fmt.Errorf("note the close: %w", err)
-	}
-
-	yes := true
-	if _, err := p.Discord.ChannelEditComplex(post.ThreadID,
-		&discordgo.ChannelEdit{Archived: &yes, Locked: &yes}); err != nil {
-		return fmt.Errorf("close the post: %w", err)
-	}
-
-	post.Open = false
-
-	return p.savePost(ctx, guildID, post)
-}
-
-func (p *Poster) reopen(
-	ctx context.Context, guildID string, post store.Post, it Item, followers []string,
-) error {
-	no := false
-	if _, err := p.Discord.ChannelEditComplex(post.ThreadID,
-		&discordgo.ChannelEdit{Archived: &no, Locked: &no}); err != nil {
-		return fmt.Errorf("open the post: %w", err)
-	}
-
-	_, err := p.Discord.ChannelMessageSendComplex(post.ThreadID, &discordgo.MessageSend{
-		Content:         "This ruling waits for a review again.\n\n" + Body(it),
-		AllowedMentions: noMentions(),
-	})
-	if err != nil {
-		return fmt.Errorf("note the reopen: %w", err)
-	}
-
-	post.Open = true
-	if err := p.savePost(ctx, guildID, post); err != nil {
-		return err
-	}
-
-	return p.refresh(ctx, guildID, post, it, followers)
-}
-
-// Title is the post title: the label and the cards of the ruling, such as
-// "New Commentary: Anger".
-func Title(it Item) string {
-	name := it.Label
-	if name == "" {
-		name = map[string]string{
-			"faq": "FAQ", "ruling": "FFG ruling", "commentary": "Commentary",
-		}[it.Kind]
-	}
-
-	if name == "" {
-		name = "Ruling"
-	}
-
-	if len(it.Cards) > 0 {
-		name += ": " + strings.Join(it.Cards, ", ")
-	}
-
-	return cut(name, maxTitle)
-}
-
-// Body is the first message of a post: the step, why the ruling is in the
-// review, the changes, the ruling text as a quote, the link to the review
-// and the reactions that give a verdict.
-func Body(it Item) string {
-	head := fmt.Sprintf("Waits for judge approval %d of %d.", it.Approvals+1, it.Needed)
-	if it.Step == stepEditor {
-		head = "Waits for an editor to publish it."
-	}
-
-	if it.Why != "" {
-		head += "\n" + it.Why
-	}
-
-	if it.OriginTitle != "" {
-		head += "\nSource: " + it.OriginTitle
-		if it.OriginURL != "" {
-			head += " <" + it.OriginURL + ">"
-		}
-	}
-
-	text := it.Answer
-	if it.Question != "" {
-		text = "**Q:** " + it.Question + "\n**A:** " + it.Answer
-	}
-
-	text = quote(text)
-
-	if d := diffText(it); d != "" {
-		text = "**What changes**\n" + d + "\n\n**New text**\n" + text
-	}
-
-	tail := "\n\nReview page: <" + it.URL + ">\n" + reactionHelp(it.Step)
-
-	return cut(head+"\n\n"+text, maxMessage-len(tail)) + tail
-}
-
-// quote makes each line of s a Discord block quote line.
-func quote(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = "> " + l
-	}
-
-	return strings.Join(lines, "\n")
-}
-
-// postLink is the link to the first message of a post.
-func postLink(guildID, threadID string) string {
-	return "https://discord.com/channels/" + guildID + "/" + threadID + "/" + threadID
-}
-
-// Revised is the note of a new revision in a post: a link to the first
-// message, which shows it, and the word changes.
-func Revised(it Item, link string) string {
-	msg := fmt.Sprintf("[Revision %d is up.](<%s>)", it.Revision, link)
-	if d := diffText(it); d != "" {
-		msg += "\n\n" + d
-	}
-
-	return cut(msg, maxMessage)
-}
-
-// Digest is a hash of the title, a hash of the first message of a post with
-// its card images and a hash of the reactions that hold, joined by colons.
-func Digest(it Item) string {
-	keys := make([]string, 0, len(it.Reactions))
-	for _, r := range it.Reactions {
-		keys = append(keys, r.DiscordID+" "+r.Role+" "+r.Verdict)
-	}
-
-	slices.Sort(keys)
-
-	body := Body(it)
-	if len(it.Images) > 0 {
-		body += "\n" + strings.Join(it.Images, "\n")
-	}
-
-	return hash(Title(it)) + ":" + hash(body) + ":" + hash(strings.Join(keys, "\n"))
-}
-
-// postDigest is the Digest of a post with a hash of its followers.
-func postDigest(it Item, followers []string) string {
-	return Digest(it) + ":" + hash(strings.Join(followers, "\n"))
-}
-
-func hash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-
-	return hex.EncodeToString(sum[:8])
-}
-
-// diffText writes the word changes in Discord markdown: removed words
-// struck out and added words underlined.
-func diffText(it Item) string {
-	var lines []string
-
-	if q := diffLine(it.QuestionDiff); q != "" {
-		lines = append(lines, "**Q:** "+q)
-	}
-
-	if a := diffLine(it.AnswerDiff); a != "" {
-		if len(lines) > 0 {
-			a = "**A:** " + a
-		}
-
-		lines = append(lines, a)
-	}
-
-	return strings.Join(lines, "\n")
-}
-
-func diffLine(parts []DiffPart) string {
-	changed := false
-
-	var b strings.Builder
-
-	for _, p := range parts {
-		text := markdownEscaper.Replace(p.Text)
-		lead := text[:len(text)-len(strings.TrimLeft(text, " "))]
-		trail := text[len(strings.TrimRight(text, " ")):]
-		core := strings.TrimSpace(text)
-
-		switch {
-		case core == "":
-			b.WriteString(text)
-		case p.Op == "-":
-			changed = true
-
-			b.WriteString(lead + "~~" + core + "~~" + trail)
-		case p.Op == "+":
-			changed = true
-
-			b.WriteString(lead + "__" + core + "__" + trail)
-		default:
-			b.WriteString(text)
-		}
-	}
-
-	if !changed {
-		return ""
-	}
-
-	return b.String()
-}
-
-// markdownEscaper keeps the marks of Discord markdown in a text as text.
-var markdownEscaper = strings.NewReplacer(
-	`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "`", "\\`", "|", `\|`, ">", `\>`,
-)
-
-// cut shortens s to at most n bytes on a rune boundary, with an ellipsis.
-func cut(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-
-	const dots = "…"
-
-	s = s[:n-len(dots)]
-	for !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-
-	return s + dots
-}
-
-func noMentions() *discordgo.MessageAllowedMentions {
-	return &discordgo.MessageAllowedMentions{}
+	return err
 }

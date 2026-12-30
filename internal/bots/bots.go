@@ -122,6 +122,9 @@ func keyForge(d Deps) Bot {
 				return fmt.Errorf("make the Discord client: %w", err)
 			}
 
+			// A rate limit must not stall the poster: it keeps the pause itself.
+			rest.ShouldRetryOnRateLimit = false
+
 			p := &assessments.Poster{
 				Secret:  d.CodexSecret,
 				HTTP:    &http.Client{Timeout: 20 * time.Second},
@@ -129,8 +132,6 @@ func keyForge(d Deps) Bot {
 				Discord: rest,
 				Log:     d.Log.With("bot", "keyforge", "part", "assessments"),
 			}
-
-			gw.Reactions = p.React
 
 			g, gctx := errgroup.WithContext(ctx)
 			g.Go(func() error { return gw.Run(gctx, token) })

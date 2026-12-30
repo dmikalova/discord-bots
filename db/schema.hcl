@@ -36,9 +36,9 @@ table "guild_settings" {
   }
 }
 
-// One forum post for each ruling in each server. The post stays when the
-// ruling stops waiting: the bot closes it, and opens it again if the
-// ruling waits again.
+// One forum post for each ruling in each server: the newest thread. The post
+// stays when the ruling stops waiting: the bot closes it. A ruling that waits
+// again gets a new thread, which replaces the row.
 table "assessment_posts" {
   schema = schema.discord_bots
 
@@ -81,8 +81,31 @@ table "assessment_posts" {
     default = false
   }
 
-  // The review step that the reactions of the bot show: judge or editor.
-  // Empty before the bot reacted.
+  // The version of the post layout. 0 is a post from before the versions.
+  // The bot rewrites each post below the current version.
+  column "format" {
+    type    = integer
+    null    = false
+    default = 0
+  }
+
+  // The message with the changes from the published text. Empty if none.
+  column "diff_id" {
+    type    = text
+    null    = false
+    default = ""
+  }
+
+  // The last revision note of the post, which the next note replaces.
+  column "note_id" {
+    type    = text
+    null    = false
+    default = ""
+  }
+
+  // UNUSED since the emoji votes went away. The bot neither reads nor writes
+  // it. Dropping it is a destructive plan that CI refuses: drop it by hand
+  // with `mage db:apply`, then delete this column.
   column "step" {
     type    = text
     null    = false
@@ -113,7 +136,7 @@ table "assessment_posts" {
     columns = [column.guild_id, column.ruling_id]
   }
 
-  // A reaction finds its post by the thread.
+  // A thread finds its post.
   index "assessment_posts_thread" {
     unique  = true
     columns = [column.thread_id]

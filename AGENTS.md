@@ -67,22 +67,50 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   slow service before the answer. Send a deferred answer for slow work.
 - **Assessments only in servers that an admin turns on.** Codex
   keeps the switch of each server (`/rulings/servers`). Once a minute the
-  Gateway instance posts the servers of the bot to `POST
-  /api/bot/assessments`of Codex with`CODEX_BOT_SECRET`, and gets back the
-  servers that are on and the waiting rulings. It sends the ETag of the last
-  answer, and on a 304 it keeps that answer. It posts at most 10 waiting
-  rulings in the forum named `assessments` of each server that is on, and
-  closes a post when its ruling stops waiting. Without the secret the posts
-  are off.
-- **Verdicts from reactions go to Codex.** A reaction to the first message
-  of an open post (✅ judge, 🏁 editor, ❌ changes) goes to `POST
-  /api/bot/verdict` of Codex. Codex finds the login user of the Discord
-  account and checks the role. The bot removes a refused reaction. The bot
-  needs Pin Messages and Manage Messages in the forum.
-- **A reaction stays while its verdict holds.** Codex lists the verdicts
-  from reactions on the newest revision of each waiting ruling. After an
-  edit or a take-back on the site, the bot removes each reaction without a
-  verdict, and the removal takes back nothing (`prune`).
+  Gateway instance posts the servers, the posts (`posts`), the rulings of the
+  open posts (`open`) and the closed posts to rewrite (`legacy`, at most 25)
+  to `POST /api/bot/assessments` of Codex with `CODEX_BOT_SECRET`. It gets
+  back the servers that are on, the waiting rulings (`items`, which include
+  the rulings with `step: changes`), the rulings that ended (`ended`, with
+  their `outcome`) and the followers. It sends the ETag of the last answer,
+  and on a 304 it keeps that answer. Each server has at most 5 open posts in
+  the forum named `assessments` (`MaxOpen`). A post that is open above 5
+  stays until it closes, and no new post starts until fewer than 5 are open.
+  Without the secret the posts are off.
+- **A post mirrors the Codex review page.** The first message is plain
+  markdown (status line, notes, asks, similar record, title, text, source)
+  with a link button to the review page, no embed. A second message holds the
+  word diff of an edit. The title is `<emoji> <Kind>: <title>` while the ruling
+  waits and `<emoji> <Outcome>: <title>` once it ended, at most 100
+  characters. The forum tags (New, Edit, Delete, Withdraw, Merge, 1 approval,
+  Changes asked, Published, Cancelled) show the kind and the state. The bot
+  creates the missing tags, which needs Manage Channels. Without it the bot
+  logs once, posts without tags and tries again in an hour.
+- **A post closes without a lock and never opens again.** When a ruling
+  leaves `items`, the bot renames the post to its outcome, sets the tags,
+  posts a note and archives it with `Archived: true`, never `Locked: true`, so
+  that people can still reply. A ruling that waits again gets a new thread,
+  and the store row (one for each server and ruling) holds the newest thread.
+  A `step: changes` ruling stays open.
+- **A new revision gets one note.** `[Revision N by <author> is up.]` links to
+  the first message. The bot deletes the note of the revision before it, and
+  edits, deletes or sends the diff message with the revision.
+- **There are no emoji votes.** The verdicts are given on the Codex site only.
+  The bot adds no reaction and reads none (no Gateway reaction intent). The
+  `step` column of `assessment_posts` is unused: drop it by hand with
+  `mage db:apply`, because CI refuses a destructive plan.
+- **Old posts get rewritten.** `assessment_posts.format` is the layout
+  version (`FormatVersion`, 2). Each run rewrites at most 3 older posts in a
+  server, open ones first: title, first message with the button, diff
+  message, tags, and it removes the bot's own ✅ 🏁 ❌ reactions. A closed
+  post is opened, edited and archived again in the same run, not locked. The
+  ended ruling of a closed post comes from Codex through `legacy`.
+- **Never wait for a Discord rate limit.** Discord allows 2 renames of a
+  thread in 10 minutes, so a rename that would exceed it waits for a later
+  run (the digest stays different). The REST session does not retry a 429
+  (`ShouldRetryOnRateLimit` is off, and each call passes `noRetry`), because
+  discordgo would sleep for the whole `retry_after`. The poster pauses the
+  thread or forum until `retry_after` is over and logs it at warn.
 - **Each open post has the reviewers who opted in as members.** A judge or
   an editor turns it on in the Codex review queue (default off), because
   Discord notifies each add. Codex sends their Discord accounts
