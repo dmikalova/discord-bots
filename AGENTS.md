@@ -74,14 +74,14 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   the rulings with `step: changes`), the rulings that ended (`ended`, with
   their `outcome`) and the followers. It sends the ETag of the last answer,
   and on a 304 it keeps that answer. Each server has at most 5 open posts in
-  the forum named `codex-manager` or `assessments` (`MaxOpen`; case, spaces and dashes do not matter, so "Codex Manager" matches, and a server with both gets `codex-manager`). A post that is open above 5
+  the forum named `assessments`, or `codex-manager` when the server has no `assessments` (`MaxOpen`; case, spaces and dashes do not matter, so "Codex Manager" matches; a server with both keeps using `assessments`, because its open posts and their tag IDs belong to it, and a renamed forum keeps its channel ID). A post whose thread the active list shows under another forum gets no tags, since a tag ID of another forum is a 400. A post that is open above 5
   stays until it closes, and no new post starts until fewer than 5 are open.
   Without the secret the posts are off.
 - **A post mirrors the Codex review page.** The first message is plain
   markdown (status line, then the label line right below it, a blank line,
   title, text, and `**Source:** _[text](url)_` with one masked link for each of
   `sources` (`[{text, url}]`, joined with `•`; a source without a URL is
-  plain italic text). Without `sources` it uses `source` and `source_url`;
+  plain italic text). The source line has a budget of a quarter of the limit: whole items only, ending with `…` when some were left out, so a link is never cut and the ruling text keeps its room. Without `sources` it uses `source` and `source_url`;
   Codex may put the address or a markdown link in `source`, and the bot strips
   it so the link shows once) with the link button `⚙️ Open this record in the
   Codex Manager`, no embed. A second message holds the

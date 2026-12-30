@@ -281,7 +281,7 @@ func body(it Item, limit int) string {
 		text = "**Q:** " + it.Question + "\n**A:** " + it.Answer
 	}
 
-	tail := sourceLine(it)
+	tail := sourceLine(it, limit/4)
 	if tail != "" {
 		tail = "\n\n" + tail
 	}
@@ -295,7 +295,8 @@ func body(it Item, limit int) string {
 		text = cut(text, room)
 	}
 
-	return cut(top+text+tail, limit)
+	// The cut never reaches the source.
+	return cut(top+text, limit-len(tail)) + tail
 }
 
 var (
@@ -350,11 +351,51 @@ func sourceText(src string) (text, found string) {
 	return strings.Join(strings.Fields(src), " "), found
 }
 
-// sourceLine is the source of the ruling: one masked link in italics, or the
-// text alone without an address.
-func sourceLine(it Item) string {
-	if line := sourcesLine(it.Sources); line != "" {
-		return line
+// sourceLine is the source of the ruling in at most budget bytes: each source a
+// masked link in italics, or the text alone without an address. It adds whole
+// items only while they fit, so that a link is never cut and the text of the
+// ruling keeps its room, and ends with "…" when it left a source out.
+func sourceLine(it Item, budget int) string {
+	items := sourceItems(it)
+	if len(items) == 0 {
+		return ""
+	}
+
+	const prefix, sep, more = "**Source:** ", " • ", " …"
+
+	line := prefix
+
+	for i, item := range items {
+		next := line + item
+		if i > 0 {
+			next = line + sep + item
+		}
+
+		// Room for the dots when a source follows.
+		need := len(next)
+		if i < len(items)-1 {
+			need += len(more)
+		}
+
+		if need > budget {
+			if i == 0 {
+				return prefix + "…"
+			}
+
+			return line + more
+		}
+
+		line = next
+	}
+
+	return line
+}
+
+// sourceItems are the sources of the ruling, each in italics: the ones that
+// Codex sends, else the single source and its address.
+func sourceItems(it Item) []string {
+	if items := sourcesItems(it.Sources); len(items) > 0 {
+		return items
 	}
 
 	text, found := sourceText(it.Source)
@@ -365,14 +406,14 @@ func sourceLine(it Item) string {
 	}
 
 	if text == "" && link == "" {
-		return ""
+		return nil
 	}
 
 	if text == "" {
 		text = link
 	}
 
-	return "**Source:** " + sourceItem(text, link)
+	return []string{sourceItem(text, link)}
 }
 
 // sourceItem is one source in italics: a masked link, or the text alone when it
@@ -387,9 +428,9 @@ func sourceItem(text, link string) string {
 	return "_" + text + "_"
 }
 
-// sourcesLine is the sources that Codex sends, each one a masked link, joined
-// with a bullet. It is empty without a usable source.
-func sourcesLine(sources []SourceLink) string {
+// sourcesItems are the sources that Codex sends, each one a masked link. It is
+// empty without a usable source.
+func sourcesItems(sources []SourceLink) []string {
 	var items []string
 
 	for _, s := range sources[:min(len(sources), maxSources)] {
@@ -415,11 +456,7 @@ func sourcesLine(sources []SourceLink) string {
 		}
 	}
 
-	if len(items) == 0 {
-		return ""
-	}
-
-	return "**Source:** " + strings.Join(items, " • ")
+	return items
 }
 
 // ButtonLabel is the text of the link button of the first message, and

@@ -69,9 +69,14 @@ func (p *Poster) active(guildID string) map[string]bool {
 		return nil
 	}
 
+	if p.parents == nil {
+		p.parents = map[string]string{}
+	}
+
 	out := make(map[string]bool, len(list.Threads))
 	for _, th := range list.Threads {
 		out[th.ID] = true
+		p.parents[th.ID] = th.ParentID
 	}
 
 	return out

@@ -60,7 +60,7 @@ func TestSourceLine(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		if got := sourceLine(Item{Source: c.source, SourceURL: c.url}); got != c.want {
+		if got := sourceLine(Item{Source: c.source, SourceURL: c.url}, maxMessage); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -539,7 +539,7 @@ func TestSources(t *testing.T) {
 	for i := range cases {
 		c := &cases[i]
 
-		if got := sourceLine(c.it); got != c.want {
+		if got := sourceLine(c.it, maxMessage); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -549,7 +549,7 @@ func TestSources(t *testing.T) {
 		many[i] = SourceLink{"S", "https://x/s"}
 	}
 
-	if got := strings.Count(sourceLine(Item{Sources: many}), "_["); got != maxSources {
+	if got := strings.Count(sourceLine(Item{Sources: many}, maxMessage), "_["); got != maxSources {
 		t.Errorf("%d sources", got)
 	}
 }
@@ -577,14 +577,14 @@ func TestForumNames(t *testing.T) {
 		t.Fatalf("assessments forum: %v %v %v", f, ok, err)
 	}
 
-	// With both, the manager forum wins.
+	// With both, the server keeps using assessments: its posts and tags are there.
 	e.dc.more = []*discordgo.Channel{forum("mgr", "Codex Manager")}
 
-	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "mgr" {
+	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "forum1" {
 		t.Fatalf("both forums: %v %v %v", f, ok, err)
 	}
 
-	// Only the manager forum.
+	// Only the manager forum (a forum that was renamed keeps its ID).
 	e.dc.forums = map[string]string{}
 
 	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "mgr" {
@@ -616,5 +616,90 @@ func TestContainerOnTheWire(t *testing.T) {
 		if !bytes.Contains(b, []byte(want)) {
 			t.Errorf("%s missing in %s", want, b)
 		}
+	}
+}
+
+// The tag IDs belong to one forum. A post in another forum gets no tags, and
+// the posts of the chosen forum keep theirs.
+func TestPostOfAnotherForumGetsNoTags(t *testing.T) {
+	e := newEnv(t)
+	e.codex.items = items("r1", "r2")
+	e.once(t)
+
+	e.dc.parents = map[string]string{"t1": "mgr", "t2": "forum1"}
+	e.dc.reset()
+
+	a, b := item("r1"), item("r2")
+	a.Approvals, b.Approvals = 1, 1
+	e.codex.items = []Item{a, b}
+	e.once(t)
+
+	// t2 gets the tag of its forum. t1 is in the other forum: no tags, and its
+	// digest keeps the old tag part, so that nothing retries it.
+	if !slices.ContainsFunc(e.dc.edits, func(s string) bool {
+		return strings.HasPrefix(s, "t2 ") && strings.Contains(s, "tag-1-approval")
+	}) {
+		t.Errorf("t2 has no tags: %v", e.dc.edits)
+	}
+
+	for _, s := range e.dc.edits {
+		if strings.HasPrefix(s, "t1 ") && strings.Contains(s, "tags=") {
+			t.Errorf("t1 got tags: %v", e.dc.edits)
+		}
+	}
+
+	e.dc.reset()
+	e.once(t)
+
+	if e.dc.calls != 0 {
+		t.Errorf("calls %d: %v", e.dc.calls, e.dc.edits)
+	}
+}
+
+// Sources have a budget: the text of the ruling stays, no link is cut, and the
+// line ends with the dots when a source was left out.
+func TestSourcesNeverPushOutTheText(t *testing.T) {
+	it := item("r1")
+	it.Answer = strings.Repeat("The answer. ", 150)
+
+	for i := range 8 {
+		it.Sources = append(it.Sources, SourceLink{
+			Text: strings.Repeat("Source ", 20) + strconv.Itoa(i),
+			URL:  "https://example.com/" + strings.Repeat("path/", 20) + strconv.Itoa(i),
+		})
+	}
+
+	for name, b := range map[string]string{"classic": Body(it), "v2": BodyV2(it)} {
+		limit := maxMessage
+		if name == "v2" {
+			limit = maxTextV2
+		}
+
+		_, line, found := strings.Cut(b, "**Source:**")
+		line = "**Source:**" + line
+		if !found || len(b) > limit || !strings.HasPrefix(b, "Status: ") ||
+			!strings.Contains(b, "The answer. ") ||
+			!strings.HasSuffix(line, "…") ||
+			len(line) > limit/4 {
+			t.Fatalf("%s: %d bytes, source %q", name, len(b), line)
+		}
+
+		// Every link is whole: it ends with its number and a closing bracket.
+		links := strings.Count(line, "](")
+		if links == 0 || links >= len(it.Sources) || strings.Count(line, ")_") != links {
+			t.Errorf("%s: %d links in %q", name, links, line)
+		}
+	}
+
+	// A short list shows in full, with no dots.
+	it.Sources = it.Sources[:1]
+
+	if line := sourceLine(it, 500); strings.HasSuffix(line, "…") || !strings.HasSuffix(line, ")_") {
+		t.Errorf("one source: %q", line)
+	}
+
+	// A first source that does not fit leaves only the dots.
+	if line := sourceLine(it, 40); line != "**Source:** …" {
+		t.Errorf("no room: %q", line)
 	}
 }

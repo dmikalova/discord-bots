@@ -171,10 +171,10 @@ func (s *sweep) openPost(ctx context.Context, post store.Post, active map[string
 
 	if waits {
 		if err = s.p.wake(th, active); err == nil {
-			res, err = s.p.align(ctx, s.guildID, s.tags, post, it, s.ans.Followers, false)
+			res, err = s.p.align(ctx, s.guildID, s.tagsOf(post), post, it, s.ans.Followers, false)
 		}
 	} else {
-		err = s.p.close(ctx, s.guildID, s.tags, post, s.ans, active != nil && !active[th])
+		err = s.p.close(ctx, s.guildID, s.tagsOf(post), post, s.ans, active != nil && !active[th])
 	}
 
 	err = s.p.limited(th, err)
@@ -224,7 +224,7 @@ func (s *sweep) closedPost(ctx context.Context, post store.Post) {
 		return
 	}
 
-	res, err := s.p.migrateClosed(ctx, s.guildID, s.tags, post, s.ans)
+	res, err := s.p.migrateClosed(ctx, s.guildID, s.tagsOf(post), post, s.ans)
 	s.afterRewrite(ctx, post, res, err)
 }
 
@@ -237,7 +237,16 @@ func (s *sweep) reopen(ctx context.Context, post store.Post, it Item) {
 		return
 	}
 
-	res, err := s.p.alignWith(ctx, s.guildID, s.tags, post, it, s.ans.Followers, true, false)
+	res, err := s.p.alignWith(
+		ctx,
+		s.guildID,
+		s.tagsOf(post),
+		post,
+		it,
+		s.ans.Followers,
+		true,
+		false,
+	)
 	err = s.p.limited(post.ThreadID, err)
 
 	if s.dropped(ctx, post, false, err) {
@@ -324,4 +333,15 @@ func (s *sweep) start(ctx context.Context) {
 			s.fail(s.p.limited(s.forum.ID, err))
 		}
 	}
+}
+
+// tagsOf is the tags for a post: the tag IDs belong to one forum, and Discord
+// answers 400 to a tag of another forum. A thread that the active list showed
+// under another parent gets none, and the tag part of its digest stays as it is.
+func (s *sweep) tagsOf(post store.Post) map[string]string {
+	if parent, ok := s.p.parents[post.ThreadID]; ok && parent != "" && parent != s.forum.ID {
+		return nil
+	}
+
+	return s.tags
 }

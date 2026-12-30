@@ -87,7 +87,9 @@ type fakeDiscord struct {
 	editErr, bodyErr, sendErr, archiveErr map[string]error
 	// v2Err fails each edit that sets the V2 flag, and v2Tries counts them.
 	// more are channels that GuildChannels lists besides the forum.
-	more    []*discordgo.Channel
+	more []*discordgo.Channel
+	// parents gives the ParentID of an active thread by its ID.
+	parents map[string]string
 	v2Err   error
 	v2Tries int
 	// wires are the JSON payloads of the edits, sizes the bytes that each file
@@ -149,7 +151,7 @@ func (f *fakeDiscord) GuildThreadsActive(
 
 	for i := 1; i <= f.n; i++ {
 		if id := fmt.Sprintf("t%d", i); !f.archived[id] {
-			out.Threads = append(out.Threads, &discordgo.Channel{ID: id})
+			out.Threads = append(out.Threads, &discordgo.Channel{ID: id, ParentID: f.parents[id]})
 		}
 	}
 

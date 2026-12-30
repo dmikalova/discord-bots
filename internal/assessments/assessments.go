@@ -30,7 +30,7 @@ import (
 )
 
 // ForumName and ManagerForumName are the names of the forum channel that gets the
-// posts. A server with both gets its posts in the manager forum. Case, spaces and
+// posts. A server with both keeps using ForumName: its open posts and their tag IDs belong to it, and a forum that was renamed keeps its ID. Case, spaces and
 // dashes do not matter: "Codex Manager" is "codex-manager".
 const (
 	ForumName        = "assessments"
@@ -241,7 +241,9 @@ type Poster struct {
 	imageTried map[string]time.Time
 	// deferredAt is the time that a V2 edit of a post first waited for its images.
 	deferredAt map[string]time.Time
-	now        func() time.Time
+	// parents are the forums of the active threads, by thread ID.
+	parents map[string]string
+	now     func() time.Time
 
 	// pause is the time until which the poster leaves a thread or a forum
 	// alone, after Discord limited the rate.
@@ -600,14 +602,15 @@ func sameName(channel, name string) bool {
 }
 
 // forum returns the forum of the server, and whether it has one: the one named
-// ManagerForumName, else the one named ForumName.
+// ForumName, else the one named ManagerForumName. A server with both keeps
+// using ForumName: its posts and their tags belong to that forum.
 func (p *Poster) forum(guildID string) (*discordgo.Channel, bool, error) {
 	chans, err := p.Discord.GuildChannels(guildID, noRetry)
 	if err != nil {
 		return nil, false, fmt.Errorf("list the channels: %w", err)
 	}
 
-	for _, name := range []string{ManagerForumName, ForumName} {
+	for _, name := range []string{ForumName, ManagerForumName} {
 		for _, c := range chans {
 			if c.Type == discordgo.ChannelTypeGuildForum && sameName(c.Name, name) {
 				return c, true, nil

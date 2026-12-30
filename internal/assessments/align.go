@@ -28,6 +28,7 @@ type aligner struct {
 	p         *Poster
 	files     []*discordgo.File // the card images that loaded
 	transient bool              // an image failed for a reason that may pass
+	noTags    bool              // the thread is in another forum: its tag IDs do not apply
 	deferred  bool              // the body waits for the image retry
 	layout    layout            // the layout of the first message
 	wanted    layout            // the layout that the digest wants
@@ -99,6 +100,11 @@ func (p *Poster) alignWith(
 	}
 
 	a.want = wantDigest(it, a.ids, followers, a.wanted)
+
+	if tags == nil {
+		// The tags of another forum: leave the tags of the thread alone.
+		a.noTags, a.want[partTags] = true, a.have[partTags]
+	}
 	a.plan()
 	a.load(ctx)
 
