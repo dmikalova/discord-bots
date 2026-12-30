@@ -3,6 +3,7 @@ package assessments
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -50,7 +51,7 @@ func TestSourceLine(t *testing.T) {
 		},
 		{"address only in the text", "Press https://x/s", "", "**Source:** _[Press](https://x/s)_"},
 		{"not a web address", "Press", "javascript:x", "**Source:** _Press_"},
-		{"only an address", "", "https://x/s", "**Source:** _[https://x/s](https://x/s)_"},
+		{"only an address", "", "https://x/s", "**Source:** <https://x/s>"},
 		{
 			"italic characters of the address",
 			"S",
@@ -516,7 +517,7 @@ func TestSources(t *testing.T) {
 		{"no address", Item{Sources: []SourceLink{{"Press A", "https://x/a"}, {"Notes", ""}}},
 			"**Source:** _[Press A](https://x/a)_ • _Notes_"},
 		{"only an address", Item{Sources: []SourceLink{{"", "https://x/a"}}},
-			"**Source:** _[https://x/a](https://x/a)_"},
+			"**Source:** <https://x/a>"},
 		{
 			"empty falls back",
 			Item{Sources: []SourceLink{{"", ""}}, Source: "Press", SourceURL: "https://x/s"},
@@ -531,7 +532,7 @@ func TestSources(t *testing.T) {
 					{"Notes", ""},
 				},
 			},
-			"**Source:** _[https://x/a](https://x/a)_ • _[Press](https://x/b)_ • _Notes_",
+			"**Source:** <https://x/a> • _[Press](https://x/b)_ • _Notes_",
 		},
 		{"missing falls back", Item{Source: "Press"}, "**Source:** _Press_"},
 	}
@@ -556,14 +557,14 @@ func TestSources(t *testing.T) {
 
 func TestForumNames(t *testing.T) {
 	for _, n := range []string{"codex-manager", "Codex Manager", "CODEX-MANAGER", "codex  manager"} {
-		if !sameName(n, ManagerForumName) {
-			t.Errorf("%q is not the manager forum", n)
+		if !sameName(n, ForumName) {
+			t.Errorf("%q is not the forum", n)
 		}
 	}
 
 	for _, n := range []string{"codexmanager", "codex-manager-2", "assessments"} {
-		if sameName(n, ManagerForumName) {
-			t.Errorf("%q is the manager forum", n)
+		if sameName(n, ForumName) {
+			t.Errorf("%q is the forum", n)
 		}
 	}
 
@@ -572,23 +573,17 @@ func TestForumNames(t *testing.T) {
 	}
 
 	e := newEnv(t)
-	// Only the forum "Assessments" (id forum1).
+	// The forum "Codex Manager" (id forum1).
 	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "forum1" {
-		t.Fatalf("assessments forum: %v %v %v", f, ok, err)
-	}
-
-	// With both, the server keeps using assessments: its posts and tags are there.
-	e.dc.more = []*discordgo.Channel{forum("mgr", "Codex Manager")}
-
-	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "forum1" {
-		t.Fatalf("both forums: %v %v %v", f, ok, err)
-	}
-
-	// Only the manager forum (a forum that was renamed keeps its ID).
-	e.dc.forums = map[string]string{}
-
-	if f, ok, err := e.p.forum("g1"); err != nil || !ok || f.ID != "mgr" {
 		t.Fatalf("manager forum: %v %v %v", f, ok, err)
+	}
+
+	// The old name is not looked for: a server with only "assessments" has none.
+	e.dc.forums = map[string]string{}
+	e.dc.more = []*discordgo.Channel{forum("old", "assessments")}
+
+	if _, ok, err := e.p.forum("g1"); err != nil || ok {
+		t.Fatalf("the old name: %v %v", ok, err)
 	}
 
 	// A text channel of that name is no forum.
@@ -601,21 +596,49 @@ func TestForumNames(t *testing.T) {
 	}
 }
 
-// The wire form of the first message: a container (type 17) with its accent,
-// and the button with its emoji.
-func TestContainerOnTheWire(t *testing.T) {
-	b, err := json.Marshal(componentsV2(item("r1"), nil))
-	if err != nil {
-		t.Fatal(err)
+// The poster logs the forum of a server once, and warns once when it has none.
+func TestForumIsLoggedOnce(t *testing.T) {
+	var logs strings.Builder
+
+	e := newEnv(t)
+	e.p.Log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	e.codex.items = items("r1")
+
+	e.once(t)
+	e.once(t)
+
+	if n := strings.Count(logs.String(), "the forum of the posts"); n != 1 ||
+		!strings.Contains(
+			logs.String(),
+			"level=INFO",
+		) || !strings.Contains(logs.String(), "id=forum1") ||
+		!strings.Contains(logs.String(), `forum="Codex Manager"`) {
+		t.Fatalf("found: %d logs\n%s", n, logs.String())
 	}
 
-	for _, want := range []string{
-		`"type":17`, `"accent_color":` + strconv.Itoa(0x3b7dd8), `"emoji":{"name":"⚙️"}`,
-		`"label":"Open this record in the Codex Manager"`,
-	} {
-		if !bytes.Contains(b, []byte(want)) {
-			t.Errorf("%s missing in %s", want, b)
-		}
+	// The forum goes away: one warning, not one for each run.
+	logs.Reset()
+	e.dc.forums = map[string]string{}
+	e.once(t)
+	e.once(t)
+	e.once(t)
+
+	if n := strings.Count(
+		logs.String(),
+		"no forum",
+	); n != 1 ||
+		!strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("missing: %d logs\n%s", n, logs.String())
+	}
+
+	// It comes back: logged again once.
+	logs.Reset()
+	e.dc.forums = map[string]string{"g1": "forum1"}
+	e.once(t)
+	e.once(t)
+
+	if n := strings.Count(logs.String(), "the forum of the posts"); n != 1 {
+		t.Fatalf("back: %d logs\n%s", n, logs.String())
 	}
 }
 
@@ -702,4 +725,105 @@ func TestSourcesNeverPushOutTheText(t *testing.T) {
 	if line := sourceLine(it, 40); line != "**Source:** …" {
 		t.Errorf("no room: %q", line)
 	}
+}
+
+// The wire form of the first message: a container (type 17) with its accent,
+// and a link button without an emoji (Discord draws its own link icon).
+func TestContainerOnTheWire(t *testing.T) {
+	b, err := json.Marshal(componentsV2(item("r1"), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`"type":17`, `"accent_color":` + strconv.Itoa(0x3b7dd8),
+		`"label":"Open this record in the Codex Manager"`,
+	} {
+		if !bytes.Contains(b, []byte(want)) {
+			t.Errorf("%s missing in %s", want, b)
+		}
+	}
+
+	if bytes.Contains(b, []byte("emoji")) {
+		t.Errorf("the button has an emoji: %s", b)
+	}
+}
+
+// Discord does not make a masked link whose text is an address: such a source is
+// the bare address in angle brackets, whatever shape Codex sends.
+func TestSourceThatIsAnAddress(t *testing.T) {
+	const u = "https://badpennypress.substack.com/p/issue-7"
+
+	cases := []struct {
+		name string
+		src  SourceLink
+		want string
+	}{
+		{"text is the url", SourceLink{u, u}, "<" + u + ">"},
+		{"text in brackets", SourceLink{"[" + u + "]", u}, "<" + u + ">"},
+		{
+			"text without a scheme",
+			SourceLink{"badpennypress.substack.com/p/issue-7", u},
+			"<" + u + ">",
+		},
+		{"a domain", SourceLink{"badpennypress.substack.com", u}, "<" + u + ">"},
+		{"www", SourceLink{"www.badpennypress.com/x", u}, "<" + u + ">"},
+		{"another address", SourceLink{"http://other.example/x", u}, "<" + u + ">"},
+		{"an address in the text", SourceLink{"see " + u, u}, "<" + u + ">"},
+		{"text is empty", SourceLink{"", u}, "<" + u + ">"},
+		{"address with no url", SourceLink{u, ""}, "<" + u + ">"},
+		{
+			"a title",
+			SourceLink{"Movement Between Zones", u},
+			"_[Movement Between Zones](" + u + ")_",
+		},
+		{"a version", SourceLink{"v1.2", u}, "_[v1.2](" + u + ")_"},
+		{"no address", SourceLink{"Movement Between Zones", ""}, "_Movement Between Zones_"},
+	}
+
+	for i := range cases {
+		c := &cases[i]
+
+		if got := sourceItem2(c.src); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	// The case of the live post: a title and a bare address, as two sources.
+	it := Item{Sources: []SourceLink{{"Movement Between Zones", "https://x/m"}, {u, u}}}
+
+	want := "**Source:** _[Movement Between Zones](https://x/m)_ • <" + u + ">"
+	if got := sourceLine(it, maxMessage); got != want {
+		t.Errorf("live post: %q", got)
+	}
+
+	// The single source of an older Codex.
+	if got := sourceLine(
+		Item{Source: "Press", SourceURL: u},
+		maxMessage,
+	); got != "**Source:** _[Press]("+u+")_" {
+		t.Errorf("one source: %q", got)
+	}
+
+	if got := sourceLine(Item{Source: u, SourceURL: u}, maxMessage); got != "**Source:** <"+u+">" {
+		t.Errorf("one address: %q", got)
+	}
+
+	// Characters of the address stay as they are in angle brackets.
+	if got := sourceItem("x", "https://x/a_b*c~d"); got != "_[x](https://x/a%5Fb%2Ac%7Ed)_" {
+		t.Errorf("masked %q", got)
+	}
+
+	if got := sourceItem("x.com", "https://x/a_b*c~d"); got != "<https://x/a_b*c~d>" {
+		t.Errorf("bare %q", got)
+	}
+}
+
+func sourceItem2(s SourceLink) string {
+	items := sourcesItems([]SourceLink{s})
+	if len(items) != 1 {
+		return ""
+	}
+
+	return items[0]
 }

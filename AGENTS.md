@@ -74,17 +74,17 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   the rulings with `step: changes`), the rulings that ended (`ended`, with
   their `outcome`) and the followers. It sends the ETag of the last answer,
   and on a 304 it keeps that answer. Each server has at most 5 open posts in
-  the forum named `assessments`, or `codex-manager` when the server has no `assessments` (`MaxOpen`; case, spaces and dashes do not matter, so "Codex Manager" matches; a server with both keeps using `assessments`, because its open posts and their tag IDs belong to it, and a renamed forum keeps its channel ID). A post whose thread the active list shows under another forum gets no tags, since a tag ID of another forum is a 400. A post that is open above 5
+  the forum named `codex-manager` (`MaxOpen`; case, spaces and dashes do not matter, so "Codex Manager" matches; the old name `assessments` is not looked for). The bot logs the forum (name and ID) at info once for each server, and warns once when an enabled server has no such forum, not every minute. A post whose thread the active list shows under another forum gets no tags, since a tag ID of another forum is a 400. A post that is open above 5
   stays until it closes, and no new post starts until fewer than 5 are open.
   Without the secret the posts are off.
 - **A post mirrors the Codex review page.** The first message is plain
   markdown (status line, then the label line right below it, a blank line,
   title, text, and `**Source:** _[text](url)_` with one masked link for each of
   `sources` (`[{text, url}]`, joined with `•`; a source without a URL is
-  plain italic text). The source line has a budget of a quarter of the limit: whole items only, ending with `…` when some were left out, so a link is never cut and the ruling text keeps its room. Without `sources` it uses `source` and `source_url`;
+  plain italic text; a source whose text is an address, or looks like one such as a domain, is the bare address in angle brackets, because Discord shows a masked link with an address as its text as plain text). The source line has a budget of a quarter of the limit: whole items only, ending with `…` when some were left out, so a link is never cut and the ruling text keeps its room. Without `sources` it uses `source` and `source_url`;
   Codex may put the address or a markdown link in `source`, and the bot strips
-  it so the link shows once) with the link button `⚙️ Open this record in the
-  Codex Manager`, no embed. A second message holds the
+  it so the link shows once) with the link button `Open this record in the
+  Codex Manager` (no emoji: Discord draws its own link icon), no embed. A second message holds the
   word diff of an edit. The title is `<emoji> <Kind>: <title>` while the ruling
   waits and `<emoji> <Outcome>: <title>` once it ended, at most 100
   characters. The forum tags (New, Edit, Delete, Withdraw, Merge, 1 approval,

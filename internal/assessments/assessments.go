@@ -1,5 +1,5 @@
 // Package assessments posts the rulings that wait for a review in the
-// "assessments" forum of each enabled Discord server.
+// "codex-manager" forum of each enabled Discord server.
 //
 // Codex (keyforge-codex) owns the rulings, the review and the switch of
 // each server: an admin turns a server on on the Codex servers page. Once a
@@ -29,13 +29,10 @@ import (
 	"github.com/dmikalova/discord-bots/internal/store"
 )
 
-// ForumName and ManagerForumName are the names of the forum channel that gets the
-// posts. A server with both keeps using ForumName: its open posts and their tag IDs belong to it, and a forum that was renamed keeps its ID. Case, spaces and
-// dashes do not matter: "Codex Manager" is "codex-manager".
-const (
-	ForumName        = "assessments"
-	ManagerForumName = "codex-manager"
-)
+// ForumName is the name of the forum channel that gets the posts. Case, spaces
+// and dashes do not matter: "Codex Manager" is "codex-manager". The old name
+// "assessments" is not looked for any more.
+const ForumName = "codex-manager"
 
 // MaxOpen is the most open posts in one server. Posts that are open above it
 // stay open until they close, and no new post starts until fewer are open.
@@ -241,6 +238,10 @@ type Poster struct {
 	imageTried map[string]time.Time
 	// deferredAt is the time that a V2 edit of a post first waited for its images.
 	deferredAt map[string]time.Time
+	// forumSeen is the forum that the poster logged for each server, and noForum
+	// the servers whose missing forum it logged.
+	forumSeen map[string]string
+	noForum   map[string]bool
 	// parents are the forums of the active threads, by thread ID.
 	parents map[string]string
 	now     func() time.Time
@@ -601,20 +602,17 @@ func sameName(channel, name string) bool {
 	return slices.Equal(split(channel), split(name))
 }
 
-// forum returns the forum of the server, and whether it has one: the one named
-// ForumName, else the one named ManagerForumName. A server with both keeps
-// using ForumName: its posts and their tags belong to that forum.
+// forum returns the forum of the server, the one named ForumName, and whether
+// it has one.
 func (p *Poster) forum(guildID string) (*discordgo.Channel, bool, error) {
 	chans, err := p.Discord.GuildChannels(guildID, noRetry)
 	if err != nil {
 		return nil, false, fmt.Errorf("list the channels: %w", err)
 	}
 
-	for _, name := range []string{ForumName, ManagerForumName} {
-		for _, c := range chans {
-			if c.Type == discordgo.ChannelTypeGuildForum && sameName(c.Name, name) {
-				return c, true, nil
-			}
+	for _, c := range chans {
+		if c.Type == discordgo.ChannelTypeGuildForum && sameName(c.Name, ForumName) {
+			return c, true, nil
 		}
 	}
 
@@ -1161,4 +1159,34 @@ func (p *Poster) bodyWaits(threadID string) bool {
 type SourceLink struct {
 	Text string `json:"text"`
 	URL  string `json:"url"`
+}
+
+// noteForum logs the forum of a server once: at info when it is found, and at
+// warn when an enabled server has none. A later run logs again only after the
+// forum changed or came back.
+func (p *Poster) noteForum(guildID string, forum *discordgo.Channel, found bool) {
+	if p.forumSeen == nil {
+		p.forumSeen, p.noForum = map[string]string{}, map[string]bool{}
+	}
+
+	if !found {
+		delete(p.forumSeen, guildID)
+
+		if !p.noForum[guildID] {
+			p.noForum[guildID] = true
+
+			p.Log.Warn("the server has no forum for the posts: make a forum named "+ForumName,
+				"guild", guildID)
+		}
+
+		return
+	}
+
+	delete(p.noForum, guildID)
+
+	if p.forumSeen[guildID] != forum.ID {
+		p.forumSeen[guildID] = forum.ID
+
+		p.Log.Info("the forum of the posts", "guild", guildID, "forum", forum.Name, "id", forum.ID)
+	}
 }

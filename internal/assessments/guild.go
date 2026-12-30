@@ -48,6 +48,7 @@ func (p *Poster) guild(ctx context.Context, guildID string, ans answer) error {
 		p.ready = map[string]bool{}
 	}
 
+	p.noteForum(guildID, forum, found)
 	p.ready[guildID] = found
 	if !found {
 		return nil

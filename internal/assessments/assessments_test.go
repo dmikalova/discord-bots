@@ -265,7 +265,7 @@ func (f *fakeDiscord) GuildChannels(
 	out := []*discordgo.Channel{{ID: "text", Name: ForumName, Type: discordgo.ChannelTypeGuildText}}
 	if id, ok := f.forums[g]; ok {
 		out = append(out, &discordgo.Channel{
-			ID: id, Name: "Assessments", Type: discordgo.ChannelTypeGuildForum,
+			ID: id, Name: "Codex Manager", Type: discordgo.ChannelTypeGuildForum,
 			AvailableTags: f.tags[id],
 		})
 	}
@@ -564,8 +564,7 @@ func TestCreate(t *testing.T) {
 	btn, ok := row.Components[0].(discordgo.Button)
 	if !ok || btn.Style != discordgo.LinkButton ||
 		btn.Label != "Open this record in the Codex Manager" ||
-		btn.Emoji == nil ||
-		btn.Emoji.Name != "⚙️" ||
+		btn.Emoji != nil ||
 		btn.URL != it.URL ||
 		btn.CustomID != "" {
 		t.Errorf("button %+v", btn)

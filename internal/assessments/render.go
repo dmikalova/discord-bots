@@ -306,7 +306,8 @@ var (
 	mdChars = strings.NewReplacer(
 		`\`, `\\`, `[`, `\[`, `]`, `\]`, `_`, `\_`, `*`, `\*`, "`", "\\`", `~`, `\~`, `|`, `\|`,
 	)
-	urlChars = strings.NewReplacer(
+	bareChars = strings.NewReplacer(" ", "%20", ">", "%3E", "<", "%3C")
+	urlChars  = strings.NewReplacer(
 		"(",
 		"%28",
 		")",
@@ -416,12 +417,34 @@ func sourceItems(it Item) []string {
 	return []string{sourceItem(text, link)}
 }
 
-// sourceItem is one source in italics: a masked link, or the text alone when it
-// has no web address.
+// urlText matches a text that is an address: with a scheme, or a domain with a
+// path, such as badpennypress.substack.com/p/issue-7.
+var urlText = regexp.MustCompile(
+	`(?i)^(https?://\S+|www\.\S+|[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(/\S*)?)$`,
+)
+
+// looksLikeURL reports a link text that Discord would refuse: it is an address,
+// or has one in it. Discord does not make a masked link whose text is another
+// address (anti-phishing), and shows the markdown as plain text.
+func looksLikeURL(text string) bool {
+	text = strings.Trim(strings.TrimSpace(text), "[]<>() ")
+
+	return urlText.MatchString(text) || strings.Contains(text, "://")
+}
+
+// sourceItem is one source: a masked link in italics, the address alone when the
+// text is an address, or the text alone when it has no web address. The bare
+// address is in angle brackets: Discord makes it a link without a preview.
 func sourceItem(text, link string) string {
+	web := strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://")
+
+	if web && (text == "" || text == link || looksLikeURL(text)) {
+		return "<" + bareChars.Replace(link) + ">"
+	}
+
 	text = mdChars.Replace(cut(text, maxSource))
 
-	if strings.HasPrefix(link, "http://") || strings.HasPrefix(link, "https://") {
+	if web {
 		return "_[" + text + "](" + urlChars.Replace(link) + ")_"
 	}
 
@@ -459,12 +482,9 @@ func sourcesItems(sources []SourceLink) []string {
 	return items
 }
 
-// ButtonLabel is the text of the link button of the first message, and
-// ButtonEmoji its emoji.
-const (
-	ButtonLabel = "Open this record in the Codex Manager"
-	ButtonEmoji = "⚙️"
-)
+// ButtonLabel is the text of the link button of the first message. It has no
+// emoji: Discord draws the icon of an external link on a link button.
+const ButtonLabel = "Open this record in the Codex Manager"
 
 // components are the components of the first message: a link button to the
 // review page.
@@ -477,7 +497,6 @@ func components(it Item) []discordgo.MessageComponent {
 		discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 			discordgo.Button{
 				Label: ButtonLabel, Style: discordgo.LinkButton, URL: it.URL,
-				Emoji: &discordgo.ComponentEmoji{Name: ButtonEmoji},
 			},
 		}},
 	}
@@ -690,7 +709,7 @@ func bodyPart(it Item, l layout) string {
 
 	// The container, its color and the button are part of the V2 message.
 	if l == layoutV2 {
-		body = fmt.Sprintf("container %06x\n%s %s\n", accent(it), ButtonEmoji, ButtonLabel) + body
+		body = fmt.Sprintf("container %06x\n%s\n", accent(it), ButtonLabel) + body
 	}
 
 	h := hash(body + "\n" + it.URL)
