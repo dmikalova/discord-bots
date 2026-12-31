@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -38,6 +40,10 @@ type Bot struct {
 	// Gateway holds its Gateway connection until ctx ends. Nil means the bot
 	// needs no Gateway. Only message content needs the Gateway.
 	Gateway func(ctx context.Context, token string) error
+	// Permissions are the permissions of its invite link (/invite/<name>). Leave
+	// out what only one channel needs: an admin gives the bot the rest on that
+	// channel.
+	Permissions int64
 }
 
 // Deps are the shared parts that the bots use.
@@ -87,6 +93,25 @@ func Enabled(all []Bot, tokens map[string]string) (enabled []Bot, unknown []stri
 	return enabled, unknown
 }
 
+// keyForgePermissions are the permissions of the invite of the keyforge bot.
+// Manage Channels and Manage Threads (Manage Posts) are not in it, because
+// server-wide they would let the bot edit every channel: an admin gives them on
+// the Codex Manager forum only.
+const keyForgePermissions int64 = discordgo.PermissionViewChannel |
+	discordgo.PermissionSendMessages |
+	discordgo.PermissionEmbedLinks |
+	discordgo.PermissionAttachFiles |
+	discordgo.PermissionReadMessageHistory |
+	discordgo.PermissionUseApplicationCommands |
+	discordgo.PermissionSendMessagesInThreads
+
+// InviteURL is the link that adds a bot with the application ID to a server, with
+// the permissions of the bot.
+func (b Bot) InviteURL(applicationID string) string {
+	return "https://discord.com/oauth2/authorize?client_id=" + url.QueryEscape(applicationID) +
+		"&scope=bot+applications.commands&permissions=" + strconv.FormatInt(b.Permissions, 10)
+}
+
 // keyForge is the public bot of keyforge.cards. It is in the same Discord
 // application as the keyforge.cards Discord sign-in.
 func keyForge(d Deps) Bot {
@@ -99,8 +124,9 @@ func keyForge(d Deps) Bot {
 	}
 
 	return Bot{
-		Name:     "keyforge",
-		Commands: commands.KeyForge(),
+		Name:        "keyforge",
+		Permissions: keyForgePermissions,
+		Commands:    commands.KeyForge(),
 		Interactions: func(key ed25519.PublicKey) http.Handler {
 			return &interactions.Handler{
 				PublicKey: key,

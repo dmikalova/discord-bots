@@ -56,6 +56,20 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   endpoint or the REST API, so that it works when the Gateway is down.
 - **The service registers the commands at boot.** It sends them only when they
   differ from what Discord has, because Discord limits command updates.
+- **The invite link is `https://bots.keyforge.cards/invite/<bot>`.** The route
+  redirects (302) to the Discord authorize page with the application ID read at
+  boot, `scope=bot+applications.commands` and the permissions of the bot
+  (`Bot.Permissions`, built from named discordgo constants). It answers 404 for
+  a bot with no token. It has no auth, and the per-IP limit covers it. The
+  `keyforge` invite has 277025508352: View Channels, Send Messages, Send
+  Messages in Threads, Embed Links, Attach Files, Read Message History and Use
+  Application Commands. Manage Channels and Manage Threads (Manage Posts) are
+  **not** in it, because server-wide they let the bot edit every channel: an
+  admin gives the bot Manage Posts and Manage Channels (for the tags), View
+  Channel, Create Posts, Send Messages in Posts and Attach Files on the Codex
+  Manager forum only. Setup of a server: add the bot with the invite link, make
+  a forum named `Codex Manager` with those permissions, then turn the server on
+  in Codex Settings.
 
 ## Rules
 

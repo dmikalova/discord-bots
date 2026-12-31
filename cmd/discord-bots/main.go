@@ -119,41 +119,46 @@ func runService(
 	log *slog.Logger,
 ) error {
 	handlers := map[string]http.Handler{}
+	invites := map[string]string{}
 
 	for _, b := range enabled {
 		if b.Interactions == nil {
 			continue
 		}
 
-		h, err := startBot(b, cfg.Tokens[b.Name], log)
+		h, invite, err := startBot(b, cfg.Tokens[b.Name], log)
 		if err != nil {
 			return fmt.Errorf("start the %s bot: %w", b.Name, err)
 		}
 
 		handlers[b.Name] = h
+
+		if b.Permissions != 0 {
+			invites[b.Name] = invite
+		}
 	}
 
-	return serve(ctx, cfg.Port, server.New(handlers), log)
+	return serve(ctx, cfg.Port, server.New(handlers, invites), log)
 }
 
 // startBot reads the application of a bot, registers its commands and
-// returns its interactions handler.
-func startBot(b bots.Bot, token string, log *slog.Logger) (http.Handler, error) {
+// returns its interactions handler and its invite link.
+func startBot(b bots.Bot, token string, log *slog.Logger) (http.Handler, string, error) {
 	rest, err := discordgo.New("Bot " + token)
 	if err != nil {
-		return nil, fmt.Errorf("make the Discord client: %w", err)
+		return nil, "", fmt.Errorf("make the Discord client: %w", err)
 	}
 
 	rest.Client.Timeout = startupTimeout
 
 	app, err := rest.Application("@me")
 	if err != nil {
-		return nil, fmt.Errorf("read the Discord application: %w", err)
+		return nil, "", fmt.Errorf("read the Discord application: %w", err)
 	}
 
 	key, err := interactions.ParsePublicKey(app.VerifyKey)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	changed, err := commands.Register(rest, app.ID, b.Commands)
@@ -164,7 +169,7 @@ func startBot(b bots.Bot, token string, log *slog.Logger) (http.Handler, error) 
 		log.Info("commands registered", "bot", b.Name)
 	}
 
-	return b.Interactions(key), nil
+	return b.Interactions(key), b.InviteURL(app.ID), nil
 }
 
 // runGateway serves the startup probe and holds the Gateway connection of
@@ -179,7 +184,7 @@ func runGateway(
 	// the whole instance.
 	g, gctx := errgroup.WithContext(ctx)
 
-	g.Go(func() error { return serve(gctx, cfg.Port, server.New(nil), log) })
+	g.Go(func() error { return serve(gctx, cfg.Port, server.New(nil, nil), log) })
 
 	for _, b := range enabled {
 		if b.Gateway == nil {

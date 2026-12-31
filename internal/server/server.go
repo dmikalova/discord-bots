@@ -31,10 +31,15 @@ var limits = ratelimit.Config{
 	Exempt:    slices.Concat(ratelimit.Default.Exempt, []string{InteractionsPrefix}),
 }
 
+// InvitePrefix starts the invite route of each bot: /invite/<bot name>.
+const InvitePrefix = "/invite/"
+
 // New returns the routes of the service. It maps each bot name to the
-// handler of its interactions. With no handlers it serves only the health
-// check, which is all that the Gateway instance needs.
-func New(interactions map[string]http.Handler) http.Handler {
+// handler of its interactions, and to the invite link of the bot (/invite/<bot>
+// redirects to it). With no handlers it serves only the health check, which is
+// all that the Gateway instance needs. The invite route has no auth: the link
+// is public, and the per-IP limit covers it.
+func New(interactions map[string]http.Handler, invites map[string]string) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /{$}", health)
@@ -43,6 +48,12 @@ func New(interactions map[string]http.Handler) http.Handler {
 
 	for name, h := range interactions {
 		mux.Handle("POST "+InteractionsPrefix+name, h)
+	}
+
+	for name, link := range invites {
+		mux.HandleFunc("GET "+InvitePrefix+name, func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, link, http.StatusFound)
+		})
 	}
 
 	return ratelimit.Wrap(mux, limits)
