@@ -73,8 +73,9 @@ table "assessment_posts" {
     default = 0
   }
 
-  // True once the first message of the post is pinned. The bot tries the
-  // pin again on each run until it works.
+  // UNUSED since the bot stopped pinning the first message. The bot neither
+  // reads nor writes it. Dropping it is a destructive plan that CI refuses:
+  // drop it by hand with `mage db:apply`, then delete this column.
   column "pinned" {
     type    = boolean
     null    = false

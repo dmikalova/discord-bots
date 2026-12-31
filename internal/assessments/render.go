@@ -484,7 +484,7 @@ func sourcesItems(sources []SourceLink) []string {
 
 // ButtonLabel is the text of the link button of the first message. It has no
 // emoji: Discord draws the icon of an external link on a link button.
-const ButtonLabel = "Open this record in the Codex Manager"
+const ButtonLabel = "Open in the Codex Manager"
 
 // components are the components of the first message: a link button to the
 // review page.
@@ -522,26 +522,6 @@ func Revised(it Item, link string) string {
 	}
 
 	return cut(fmt.Sprintf("[Revision %d%s is up.](<%s>)", it.Revision, by, link), maxMessage)
-}
-
-// closeNotes are the last messages of a post by the outcome of its ruling.
-var closeNotes = map[string]string{
-	"published": "This ruling has been published.",
-	"merged":    "This ruling has been merged into the original.",
-	"withdrawn": "This ruling has been withdrawn.",
-	"deleted":   "This ruling has been deleted.",
-	"cancelled": "This proposal was cancelled.",
-	"duplicate": "This ruling is a duplicate of another ruling. The post is closed.",
-}
-
-// CloseNote is the last message of a post whose ruling ended with the
-// outcome.
-func CloseNote(outcome string) string {
-	if n, ok := closeNotes[outcome]; ok {
-		return n
-	}
-
-	return "This ruling no longer waits for a review. The post is closed."
 }
 
 // quote makes each line of s a Discord block quote line.
@@ -709,7 +689,7 @@ func bodyPart(it Item, l layout) string {
 
 	// The container, its color and the button are part of the V2 message.
 	if l == layoutV2 {
-		body = fmt.Sprintf("container %06x\n%s\n", accent(it), ButtonLabel) + body
+		body = fmt.Sprintf("container top-button %06x\n%s\n", accent(it), ButtonLabel) + body
 	}
 
 	h := hash(body + "\n" + it.URL)
@@ -747,12 +727,12 @@ func accent(it Item) int {
 }
 
 // componentsV2 is the first message of a V2 post, one container with the
-// accent of the state: the text, the link button and then the card images,
-// which the files carry as attachments.
+// accent of the state: the link button on top, above the status line, then the
+// text and the card images, which the files carry as attachments.
 func componentsV2(it Item, files []*discordgo.File) []discordgo.MessageComponent {
 	color := accent(it)
-	inner := []discordgo.MessageComponent{discordgo.TextDisplay{Content: BodyV2(it)}}
-	inner = append(inner, components(it)...)
+	inner := components(it)
+	inner = append(inner, discordgo.TextDisplay{Content: BodyV2(it)})
 
 	if len(files) > 0 {
 		inner = append(inner, gallery(files))

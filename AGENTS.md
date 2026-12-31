@@ -83,8 +83,8 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   `sources` (`[{text, url}]`, joined with `•`; a source without a URL is
   plain italic text; a source whose text is an address, or looks like one such as a domain, is the bare address in angle brackets, because Discord shows a masked link with an address as its text as plain text). The source line has a budget of a quarter of the limit: whole items only, ending with `…` when some were left out, so a link is never cut and the ruling text keeps its room. Without `sources` it uses `source` and `source_url`;
   Codex may put the address or a markdown link in `source`, and the bot strips
-  it so the link shows once) with the link button `Open this record in the
-  Codex Manager` (no emoji: Discord draws its own link icon), no embed. A second message holds the
+  it so the link shows once) with the link button `Open in the
+  Codex Manager`(a short label, because a long one is cut off on mobile; no emoji, because Discord draws its own link icon), no embed. The bot does not pin the first message (the`pinned`column of`assessment_posts` is unused, and existing pins stay). A second message holds the
   word diff of an edit. The title is `<emoji> <Kind>: <title>` while the ruling
   waits and `<emoji> <Outcome>: <title>` once it ended, at most 100
   characters. The forum tags (New, Edit, Delete, Withdraw, Merge, 1 approval,
@@ -92,9 +92,13 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   creates the missing tags, which needs Manage Channels. Without it the bot
   logs once, posts without tags and tries again in an hour.
 - **A post closes without a lock and never opens again.** When a ruling
-  leaves `items`, the bot renames the post to its outcome, sets the tags,
-  posts a note and archives it with `Archived: true`, never `Locked: true`, so
-  that people can still reply. A ruling that waits again gets a new thread,
+  leaves `items`, the bot renames the post to its outcome, sets the tags
+  and archives it with `Archived: true`, never `Locked: true`, so
+  that people can still reply. It sends no close note, because Discord already
+  shows the rename. The NoteID `closed:` marks a post that the bot closed, so
+  that it never opens in place (only a post of the old bot does, which has no
+  mark); a mark of an older bot has the ID of its note after the colon, and
+  still counts. A ruling that waits again gets a new thread,
   and the store row (one for each server and ruling) holds the newest thread.
   A `step: changes` ruling stays open.
 - **A new revision gets one note.** `[Revision N by <author> is up.]` links to
@@ -153,7 +157,7 @@ Run `mage ci:fix && mage ci:check` before calling work done. It must print
   characters): one container (type 17, with an `accent_color` by state, from the status chips
   of the Codex css: blue waits, teal with an approval, amber changes asked,
   green published or merged, red deleted, grey withdrawn or cancelled) that
-  holds a text display, the button row, then a media gallery of
+  holds the button row on top (above the status line), then a text display, then a media gallery of
   `attachment://<name>` items, so that the button sits above the images. The
   color is part of the body digest, so a change of state edits the post. Classic
   (`k`) posts stay as they are. A

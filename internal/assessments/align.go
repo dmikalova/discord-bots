@@ -43,7 +43,7 @@ type aligner struct {
 	have      [parts]string
 
 	// What differs from the post.
-	old, renaming, tags, body, diff, follow, pin, note bool
+	old, renaming, tags, body, diff, follow, note bool
 
 	// live is true for a post that stays open and waits for a review.
 	live bool
@@ -65,7 +65,7 @@ type alignResult struct {
 }
 
 // align brings an existing post in step with a ruling: the title, the tags,
-// the first message, the diff message, the followers, the pin and the note of
+// the first message, the diff message, the followers and the note of
 // a new revision. It writes only what differs from the digest of the post, so
 // that an unchanged post costs no call. An archived post is opened for the
 // edits and archived again, never locked. It saves the progress, also when a
@@ -134,9 +134,8 @@ func (a *aligner) plan() {
 	a.body = a.have[partBody] != a.want[partBody] && (!partial || a.p.imageDue(a.th)) &&
 		!a.p.bodyWaits(a.th)
 	a.diff = a.have[partDiff] != a.want[partDiff]
-	// Nobody follows, pins or notes a post that ended or sits archived.
+	// Nobody follows or notes a post that ended or sits archived.
 	a.follow = a.live && a.have[partFollowers] != a.want[partFollowers]
-	a.pin = a.live && !a.post.Pinned && a.p.pinDue(a.th)
 	a.note = a.live && a.post.Revision != 0 && a.post.Revision != a.it.Revision
 
 	if !a.live {
@@ -156,7 +155,6 @@ func (a *aligner) due() bool {
 
 	return forceOpen || a.old && !a.deferred || a.renaming || a.tags || a.body || a.diff ||
 		a.follow ||
-		a.pin ||
 		a.note ||
 		a.post.Revision != a.it.Revision
 }
@@ -338,12 +336,6 @@ func (a *aligner) addMembers(context.Context) error {
 		if a.p.follow(a.th, a.followers) {
 			a.have[partFollowers] = a.want[partFollowers]
 		}
-	}
-
-	if a.pin {
-		a.touched = true
-
-		a.post.Pinned = a.p.tryPin(a.th)
 	}
 
 	return nil

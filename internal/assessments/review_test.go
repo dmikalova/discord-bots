@@ -72,7 +72,7 @@ func TestOldClosedPostThatWaitsAgainOpensInPlace(t *testing.T) {
 	}
 
 	post := e.st.posts["g1"]["r1"]
-	if post.ThreadID != "t1" || !post.Open || post.Format != FormatVersion || !post.Pinned ||
+	if post.ThreadID != "t1" || !post.Open || post.Format != FormatVersion ||
 		!slices.Equal(e.dc.joins, []string{"t1 u-judge", "t1 u-editor"}) {
 		t.Errorf("post %+v joins %v", post, e.dc.joins)
 	}
@@ -504,7 +504,10 @@ func TestBrokenImagesStayInTheBatch(t *testing.T) {
 	}
 }
 
-func TestCloseNoteIsSentOnce(t *testing.T) {
+// A closed post gets no message: Discord shows the rename. A retry of the
+// archive sends nothing either, and the close mark tells the post from one that
+// the old bot closed.
+func TestCloseSendsNoNote(t *testing.T) {
 	e := newEnv(t)
 	e.codex.items = items("r1")
 	e.once(t)
@@ -514,23 +517,43 @@ func TestCloseNoteIsSentOnce(t *testing.T) {
 	e.dc.archiveErr = map[string]error{"t1": fmt.Errorf("boom")}
 	e.dc.reset()
 
-	if err := e.p.Once(t.Context()); err == nil {
-		t.Fatal("the archive failed and the run did not")
+	for range 2 {
+		if err := e.p.Once(t.Context()); err == nil {
+			t.Fatal("the archive failed and the run did not")
+		}
 	}
 
-	if err := e.p.Once(t.Context()); err == nil {
-		t.Fatal("the archive failed and the run did not")
-	}
-
-	if len(e.dc.sent) != 1 {
-		t.Fatalf("close notes %v", e.dc.sent)
+	if !e.st.posts["g1"]["r1"].Open {
+		t.Fatalf("a failed archive closed the post: %+v", e.st.posts["g1"]["r1"])
 	}
 
 	e.dc.archiveErr = nil
 	e.once(t)
 
-	if len(e.dc.sent) != 1 || e.st.posts["g1"]["r1"].Open {
-		t.Errorf("sent %v post %+v", e.dc.sent, e.st.posts["g1"]["r1"])
+	post := e.st.posts["g1"]["r1"]
+	if len(e.dc.sent) != 0 || len(e.dc.sentFull) != 0 || post.Open || post.NoteID != closedMark {
+		t.Errorf("sent %v post %+v", e.dc.sent, post)
+	}
+
+	// The post that the new bot closed does not open in place, also when its
+	// rename waited and the post still counts as old; a post of the old bot does.
+	late := post
+	late.Format = FormatVersion - 1
+
+	if reopenable(late) {
+		t.Errorf("a post closed by the bot is reopenable: %+v", late)
+	}
+
+	old := store.Post{RulingID: "r9", ThreadID: "t9"}
+	if !reopenable(old) {
+		t.Errorf("a post of the old bot is not reopenable: %+v", old)
+	}
+
+	// An older bot kept the ID of its close note after the mark: it still counts.
+	late.NoteID = closedMark + "m1"
+
+	if reopenable(late) {
+		t.Errorf("a post with an old close mark is reopenable: %+v", late)
 	}
 }
 
@@ -612,7 +635,7 @@ func TestArchivedPostClosesInOneEdit(t *testing.T) {
 	if !slices.Equal(e.dc.edits, []string{
 		"t1 name=✅ Published: Card r1 archived=false locked=false tags=[tag-New tag-Published]",
 		"t1 archived=true",
-	}) || !slices.Equal(e.dc.sent, []string{"t1 This ruling has been published."}) ||
+	}) || len(e.dc.sent) != 0 ||
 		e.st.posts["g1"]["r1"].Open {
 		t.Fatalf("edits %v sent %v", e.dc.edits, e.dc.sent)
 	}

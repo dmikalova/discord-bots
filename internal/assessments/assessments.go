@@ -176,7 +176,6 @@ type Discord interface {
 		m *discordgo.MessageEdit,
 		options ...discordgo.RequestOption,
 	) (*discordgo.Message, error)
-	ChannelMessagePin(channelID, messageID string, options ...discordgo.RequestOption) error
 	Channel(channelID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
 	MessageReactionsRemoveEmoji(
 		channelID, messageID, emojiID string,
@@ -230,9 +229,6 @@ type Poster struct {
 	ready map[string]bool
 	asked map[string]bool
 
-	// pinTried is the time of the last failed pin of each post. Only Once
-	// uses it. now is time.Now, or a test clock.
-	pinTried map[string]time.Time
 	// imageTried is the time of the last card image that failed for a reason
 	// that may pass, for each post.
 	imageTried map[string]time.Time
@@ -244,7 +240,8 @@ type Poster struct {
 	noForum   map[string]bool
 	// parents are the forums of the active threads, by thread ID.
 	parents map[string]string
-	now     func() time.Time
+	// now is time.Now, or a test clock.
+	now func() time.Time
 
 	// pause is the time until which the poster leaves a thread or a forum
 	// alone, after Discord limited the rate.
@@ -259,10 +256,6 @@ type Poster struct {
 	// followWarned are the posts whose failed follower add the poster logged.
 	followWarned map[string]bool
 }
-
-// pinRetry is the wait after a failed pin. A pin fails until a server admin
-// gives the bot the Pin Messages permission, so a retry each run is wasted.
-const pinRetry = time.Hour
 
 // errLimited is a call that Discord limited. The poster paused the thread or
 // the forum, and a later run retries.
@@ -809,28 +802,6 @@ func (p *Poster) create(
 	return true, err
 }
 
-// pin pins the first message of a post, so that it is easy to find after a
-// long discussion. The ID of the first message of a forum post is the post
-// ID. A pin needs the Pin Messages permission: without it the post stays
-// unpinned until a later run. It reports whether the pin worked.
-func (p *Poster) pin(threadID string) bool {
-	if err := p.Discord.ChannelMessagePin(threadID, threadID, noRetry); err != nil {
-		p.Log.Warn("pin the first message of a post", "thread", threadID, "error", err)
-
-		return false
-	}
-
-	return true
-}
-
-// pinDue reports whether a pin of the post may run: at most once in pinRetry
-// after a failed pin.
-func (p *Poster) pinDue(threadID string) bool {
-	t, ok := p.pinTried[threadID]
-
-	return !ok || p.clock().Sub(t) >= pinRetry
-}
-
 // imageDue reports whether a post may load its card images again: at most once
 // in imageRetry after a failure.
 func (p *Poster) imageDue(threadID string) bool {
@@ -846,23 +817,6 @@ func (p *Poster) markImages(threadID string) {
 	}
 
 	p.imageTried[threadID] = p.clock()
-}
-
-// tryPin pins the first message of a post and keeps the time of a failure.
-func (p *Poster) tryPin(threadID string) bool {
-	if p.pin(threadID) {
-		delete(p.pinTried, threadID)
-
-		return true
-	}
-
-	if p.pinTried == nil {
-		p.pinTried = map[string]time.Time{}
-	}
-
-	p.pinTried[threadID] = p.clock()
-
-	return false
 }
 
 // unknownChannel reports whether Discord says that the thread does not exist
@@ -919,7 +873,7 @@ func (p *Poster) lockedThread(threadID string, err error) bool {
 }
 
 // holdOff pauses a thread for refusalRetry after a refusal that is not a reason
-// to give up on it, like the wait after a failed pin.
+// to give up on it.
 func (p *Poster) holdOff(threadID string, err error) {
 	if !forbidden(err) && errCode(err) != codeThreadArchived {
 		return
@@ -986,7 +940,7 @@ func (p *Poster) reviseNote(guildID, threadID, oldID string, it Item) (string, e
 		return oldID, err
 	}
 
-	// A close note is no revision note: it stays.
+	// The close mark is no revision note: there is nothing to delete.
 	if oldID != "" && !strings.HasPrefix(oldID, closedMark) {
 		if err := p.Discord.ChannelMessageDelete(
 			threadID,
@@ -1027,24 +981,16 @@ func (p *Poster) dropBotReactions(threadID string) {
 	}
 }
 
-// closedOutcome maps the status of a ruling in the answer of an old Codex to
-// an outcome.
-func closedOutcome(status string) string {
-	switch status {
-	case "published", "withdrawn", "deleted", "duplicate":
-		return status
-	}
-
-	return ""
-}
-
-// closedMark starts the NoteID of a post whose close note went out, so that
-// a retry of the archive does not send it again.
+// closedMark is the NoteID of a post that the bot closed. The bot sends no
+// close note, because Discord shows the rename: the mark tells such a post
+// from a post that the old bot closed, which opens again in place when its
+// ruling waits again. (An older bot put the ID of its close note after the
+// mark: the prefix still counts.)
 const closedMark = "closed:"
 
 // close ends the post of a ruling that left the waiting rulings: the title
-// and the tags show the outcome, a note says it, and the post is archived,
-// not locked, so that people can still reply. archived says that the post
+// and the tags show the outcome, and the post is archived, not locked, so that
+// people can still reply. It sends no note: Discord shows the rename. archived says that the post
 // is archived already: the first edit opens it.
 func (p *Poster) close(
 	ctx context.Context, guildID string, tags map[string]string, post store.Post, ans answer,
@@ -1052,12 +998,9 @@ func (p *Poster) close(
 ) error {
 	th := post.ThreadID
 	e, has := ans.Ended[post.RulingID]
-	outcome := closedOutcome(ans.Closed[post.RulingID])
 	complete := false
 
 	if has {
-		outcome = e.Outcome
-
 		res, err := p.alignWith(ctx, guildID, tags, post, e, ans.Followers, archived, false)
 		if err != nil {
 			return err
@@ -1072,29 +1015,13 @@ func (p *Poster) close(
 		}
 	}
 
-	// A note before the archive: an archived post takes no message. A retry
-	// of the archive sends it only once.
-	if !strings.HasPrefix(post.NoteID, closedMark) {
-		m, err := p.Discord.ChannelMessageSendComplex(th, &discordgo.MessageSend{
-			Content: CloseNote(outcome), AllowedMentions: noMentions(),
-		}, noRetry)
-		if err != nil {
-			return fmt.Errorf("note the close: %w", p.limited(th, err))
-		}
-
-		post.NoteID = closedMark + m.ID
-		if err := p.savePost(ctx, guildID, post); err != nil {
-			return err
-		}
-	}
-
 	yes := true
 	if _, err := p.Discord.ChannelEditComplex(th,
 		&discordgo.ChannelEdit{Archived: &yes}, noRetry); err != nil {
 		return fmt.Errorf("close the post: %w", p.limited(th, err))
 	}
 
-	post.Open = false
+	post.Open, post.NoteID = false, closedMark
 	if has && !complete {
 		// A rename waits: the post counts as old, so that a later run rewrites it.
 		post.Format = min(post.Format, FormatVersion-1)

@@ -116,11 +116,11 @@ func TestNewPostIsV2(t *testing.T) {
 		t.Fatalf("container %+v", msg.Components[0])
 	}
 
-	if _, ok := box.Components[0].(discordgo.TextDisplay); !ok {
+	if _, ok := box.Components[0].(discordgo.ActionsRow); !ok {
 		t.Errorf("first component %T", box.Components[0])
 	}
 
-	if _, ok := box.Components[1].(discordgo.ActionsRow); !ok {
+	if _, ok := box.Components[1].(discordgo.TextDisplay); !ok {
 		t.Errorf("second component %T", box.Components[1])
 	}
 
@@ -737,7 +737,7 @@ func TestContainerOnTheWire(t *testing.T) {
 
 	for _, want := range []string{
 		`"type":17`, `"accent_color":` + strconv.Itoa(0x3b7dd8),
-		`"label":"Open this record in the Codex Manager"`,
+		`"label":"Open in the Codex Manager"`,
 	} {
 		if !bytes.Contains(b, []byte(want)) {
 			t.Errorf("%s missing in %s", want, b)

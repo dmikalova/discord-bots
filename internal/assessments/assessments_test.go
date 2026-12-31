@@ -69,9 +69,6 @@ type fakeDiscord struct {
 	// bodies records each edit of a message as "channel/id first line".
 	bodies []string
 	edited []*discordgo.MessageEdit
-	pins   []string
-	// noPin fails each pin, as a bot without the Pin Messages permission.
-	noPin bool
 	// reacts records each removal of a reaction as "channel emoji user".
 	reacts []string
 	// joins records each follower add as "thread user".
@@ -235,18 +232,6 @@ func (f *fakeDiscord) ChannelMessageEditComplex(
 	return &discordgo.Message{ID: m.ID}, nil
 }
 
-func (f *fakeDiscord) ChannelMessagePin(ch, id string, _ ...discordgo.RequestOption) error {
-	f.calls++
-
-	if f.noPin {
-		return fmt.Errorf("missing permissions")
-	}
-
-	f.pins = append(f.pins, ch+"/"+id)
-
-	return nil
-}
-
 func (f *fakeDiscord) UserGuilds(
 	_ int, _, _ string, _ bool, _ ...discordgo.RequestOption,
 ) ([]*discordgo.UserGuild, error) {
@@ -366,7 +351,7 @@ func (f *fakeDiscord) ChannelEditComplex(
 // reset forgets what the fake recorded.
 func (f *fakeDiscord) reset() {
 	f.started, f.startTags, f.starts, f.sent, f.sentFull, f.deleted = nil, nil, nil, nil, nil, nil
-	f.edits, f.bodies, f.edited, f.pins, f.reacts, f.joins, f.files = nil, nil, nil, nil, nil, nil, nil
+	f.edits, f.bodies, f.edited, f.reacts, f.joins, f.files = nil, nil, nil, nil, nil, nil
 	f.calls, f.adds, f.removals, f.v2Tries = 0, 0, 0, 0
 	f.wires, f.sizes = nil, nil
 }
@@ -551,19 +536,19 @@ func TestCreate(t *testing.T) {
 		t.Fatalf("components %v", msg.Components)
 	}
 
-	text, ok := box.Components[0].(discordgo.TextDisplay)
+	text, ok := box.Components[1].(discordgo.TextDisplay) // the button is on top
 	if !ok || text.Content != want {
 		t.Errorf("first message:\n%s\nwant:\n%s", text.Content, want)
 	}
 
-	row, ok := box.Components[1].(discordgo.ActionsRow)
+	row, ok := box.Components[0].(discordgo.ActionsRow)
 	if !ok || len(row.Components) != 1 {
 		t.Fatalf("components %v", msg.Components)
 	}
 
 	btn, ok := row.Components[0].(discordgo.Button)
 	if !ok || btn.Style != discordgo.LinkButton ||
-		btn.Label != "Open this record in the Codex Manager" ||
+		btn.Label != "Open in the Codex Manager" ||
 		btn.Emoji != nil ||
 		btn.URL != it.URL ||
 		btn.CustomID != "" {
@@ -575,21 +560,21 @@ func TestCreate(t *testing.T) {
 		t.Errorf("tags %v", e.dc.startTags)
 	}
 
-	// The diff message, the pin and the followers.
+	// The diff message and the followers.
 	if len(e.dc.sentFull) != 1 ||
 		!strings.HasPrefix(e.dc.sentFull[0], "t1 **Changes from the published text**\n") {
 		t.Errorf("sent %v", e.dc.sentFull)
 	}
 
-	if !slices.Equal(e.dc.pins, []string{"t1/t1"}) || !slices.Equal(e.dc.joins, []string{
+	if !slices.Equal(e.dc.joins, []string{
 		"t1 u-judge", "t1 u-editor",
 	}) {
-		t.Errorf("pins %v joins %v", e.dc.pins, e.dc.joins)
+		t.Errorf("joins %v", e.dc.joins)
 	}
 
 	post := e.st.posts["g1"]["r1"]
 	if !post.Open || post.ThreadID != "t1" || post.Format != FormatVersion || post.DiffID != "m1" ||
-		!post.Pinned || post.Revision != 1 {
+		post.Revision != 1 {
 		t.Errorf("post %+v", post)
 	}
 
@@ -702,7 +687,7 @@ func TestClose(t *testing.T) {
 	e.codex.items = items("r1", "r2")
 	e.once(t)
 
-	// r1 is published: rename, tags, a note, archived and not locked.
+	// r1 is published: rename, tags, archived and not locked, with no note.
 	e.codex.ended["r1"] = ended(item("r1"), "published")
 	e.codex.items = items("r2")
 	e.dc.reset()
@@ -711,7 +696,7 @@ func TestClose(t *testing.T) {
 	if !slices.Equal(e.dc.edits, []string{
 		"t1 name=✅ Published: Card r1 tags=[tag-New tag-Published]",
 		"t1 archived=true",
-	}) || !slices.Equal(e.dc.sent, []string{"t1 This ruling has been published."}) {
+	}) || len(e.dc.sent) != 0 {
 		t.Fatalf("close: edits %v sent %v", e.dc.edits, e.dc.sent)
 	}
 
@@ -817,7 +802,7 @@ func TestMigrateOpenPost(t *testing.T) {
 
 	// An open post of the old layout: its digest has no valid parts.
 	e.st.posts["g1"] = map[string]store.Post{"r1": {
-		RulingID: "r1", ThreadID: "t1", Open: true, Revision: 1, Digest: "a:b:c:d", Pinned: true,
+		RulingID: "r1", ThreadID: "t1", Open: true, Revision: 1, Digest: "a:b:c:d",
 	}}
 	e.dc.n = 1
 	e.once(t)
@@ -892,7 +877,7 @@ func TestMigrateClosedPosts(t *testing.T) {
 	}
 
 	if !slices.Equal(e.dc.edits, wantEdits) || len(e.dc.bodies) != 3 || len(e.dc.reacts) != 9 ||
-		len(e.dc.joins) != 0 || len(e.dc.pins) != 0 || len(e.dc.sent) != 0 {
+		len(e.dc.joins) != 0 || len(e.dc.sent) != 0 {
 		t.Fatalf("edits %v\nbodies %v reacts %d sent %v", e.dc.edits, e.dc.bodies, len(e.dc.reacts),
 			e.dc.sent)
 	}
@@ -939,7 +924,7 @@ func TestMigrateCap(t *testing.T) {
 		id := fmt.Sprintf("r%d", i)
 		list = append(list, item(id))
 		e.st.posts["g1"][id] = store.Post{
-			RulingID: id, ThreadID: fmt.Sprintf("t%d", i), Open: true, Pinned: true, Revision: 1,
+			RulingID: id, ThreadID: fmt.Sprintf("t%d", i), Open: true, Revision: 1,
 		}
 	}
 
@@ -1335,33 +1320,6 @@ func TestPostsAreKept(t *testing.T) {
 
 	if fs.reads != 2 {
 		t.Errorf("store reads after a new answer = %d, want 2", fs.reads)
-	}
-}
-
-func TestPinRetry(t *testing.T) {
-	e := newEnv(t)
-	e.dc.noPin = true
-	e.codex.items = items("r1")
-	e.once(t)
-
-	if e.st.posts["g1"]["r1"].Pinned {
-		t.Fatal("pinned without permission")
-	}
-
-	// The next pin waits for pinRetry.
-	e.dc.noPin = false
-	e.dc.reset()
-	e.once(t)
-
-	if len(e.dc.pins) != 0 {
-		t.Fatalf("pin before the wait: %v", e.dc.pins)
-	}
-
-	e.now = e.now.Add(pinRetry)
-	e.once(t)
-
-	if !e.st.posts["g1"]["r1"].Pinned || !slices.Equal(e.dc.pins, []string{"t1/t1"}) {
-		t.Errorf("pin again: %+v %v", e.st.posts["g1"]["r1"], e.dc.pins)
 	}
 }
 
