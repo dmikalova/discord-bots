@@ -1,5 +1,7 @@
 # discord-bots
 
+Part of [keyforge.cards](https://github.com/dmikalova/keyforge.cards).
+
 The Discord bots of keyforge.cards and mklv.tech. One service and one Gateway
 instance serve every bot.
 
