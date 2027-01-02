@@ -73,15 +73,6 @@ table "assessment_posts" {
     default = 0
   }
 
-  // UNUSED since the bot stopped pinning the first message. The bot neither
-  // reads nor writes it. Dropping it is a destructive plan that CI refuses:
-  // drop it by hand with `mage db:apply`, then delete this column.
-  column "pinned" {
-    type    = boolean
-    null    = false
-    default = false
-  }
-
   // The version of the post layout. 0 is a post from before the versions.
   // The bot rewrites each post below the current version.
   column "format" {
